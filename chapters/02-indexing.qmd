@@ -47,7 +47,7 @@ The tabs you'll actually use:
 
 - **Cloud** — A live view of the cluster: nodes, collections, shards, replica states, and ZooKeeper contents. The Graph sub-view (@fig-02-admin-cloud-graph) is the fastest way to spot a replica stuck in `recovering` or `down`, and the Nodes sub-view exposes per-node CPU, heap, disk, and request rate.
 
-![Cloud → Graph: one row per collection, expanded out to shards and replicas, colour-coded by leader / active / recovering / down state. The first thing to look at when something's wrong with the cluster.](figures/02-admin-ui/03-cloud-graph.png){#fig-02-admin-cloud-graph}
+![Cloud → Graph, just after the node on port 8985 was killed and restarted. Its three replicas are down (orange), and the node on 8984 has taken over as leader of every shard (black dots). N marks an NRT replica and P a PULL replica. This is the first page to look at when something is wrong with the cluster.](figures/02-admin-ui/03-cloud-graph.png){#fig-02-admin-cloud-graph}
 
 - **Collections** — Create, delete, reload, and inspect collections. A form-driven UI over the Collections API (covered in §4.7).
 - **Collection selector (left sidebar)** — Pick a collection (`shows`) and several per-collection tools open up:
