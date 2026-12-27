@@ -66,6 +66,7 @@ format:
   # HTML book site (default — `quarto render` builds this)
   # ------------------------------------------------------------------
   html:
+    default-image-extension: svg
     theme:
       light: cosmo
       dark: darkly
@@ -86,6 +87,7 @@ format:
   # Print-ready PDF (xelatex) — Letter, justified, classic book look
   # ------------------------------------------------------------------
   pdf:
+    default-image-extension: pdf
     documentclass: scrbook       # KOMA-Script book class — modern, configurable
     classoption: [letterpaper, 11pt, twoside, openright, numbers=noenddot]
     geometry:
@@ -158,6 +160,7 @@ format:
   # EPUB e-book
   # ------------------------------------------------------------------
   epub:
+    default-image-extension: svg
     toc: true
     toc-depth: 2
     # epub-cover-image: cover.png   # uncomment after dropping cover.png next to _quarto.yml

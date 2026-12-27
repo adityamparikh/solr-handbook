@@ -28,7 +28,7 @@ export PATH := $(HOME)/.local/quarto/bin:$(TLBIN):$(PATH)
 
 QUARTO_VERSION ?= 1.9.37
 
-.PHONY: all html pdf epub preview clean install install-quarto install-tex install-fonts doctor
+.PHONY: all html pdf epub preview figures clean install install-quarto install-tex install-fonts doctor
 
 # Render every format declared in _quarto.yml — html + pdf + epub.
 all:
@@ -45,6 +45,10 @@ epub:
 
 preview:
 	$(QUARTO) preview --to html
+
+# Redraw the illustrations (SVG + PDF) from figures/chNN.py.
+figures:
+	python3 figures/build.py
 
 clean:
 	rm -rf _book/ .quarto/

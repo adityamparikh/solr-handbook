@@ -22,18 +22,26 @@ ORDER  BY rating DESC
 LIMIT  20;
 ```
 
+![A leading wildcard gives the B-tree nowhere to start, so the database reads all 50 million rows.](figures/01-why-solr/like-scan){#fig-01-like-scan fig-alt="A LIKE query with a leading wildcard has to read every row of a 50-million-row table to find one match."}
+
 This works for a demo and fails in production for four independent reasons:
 
 1. **It cannot use a B-tree index.** B-trees on `title` accelerate prefix matches (`title LIKE 'stranger%'`) but a leading wildcard (`%stranger`) forces a sequential scan. At 50M rows that is hundreds of milliseconds to many seconds.
-2. **It has no notion of relevance.** A show titled `"Stranger Things"` and a show titled `"Stranger in a Strange Land"` are ranked identically — both match the substring. `ORDER BY rating DESC` is a poor proxy for "what the user meant".
-3. **It does not understand language.** A query for `stranger` does not match `Strangers`. `kids` does not match `kid's`. `sci fi` does not match `sci-fi`. There is no stemming, case folding, possessive stripping, or synonym expansion (so a user typing `scifi` will not match `science fiction`).
-4. **It does not understand multi-term intent.** `stranger things` matches the literal substring but a synopsis containing the words separately — `"a stranger arrives and strange things start happening"` — also matches, with no scoring penalty for the gap.
+2. **It has no notion of relevance.** A show titled `"Stranger Things"` and a companion show titled `"Beyond Stranger Things"` are ranked identically — both contain the substring, and that is all `LIKE` knows. `ORDER BY rating DESC` is a poor proxy for "what the user meant".
+3. **It does not understand language.** A query for `strangers` does not match `Stranger`. `kids` does not match `kid's`. `sci fi` does not match `sci-fi`. `ILIKE` folds case, but there is no stemming, possessive stripping, or synonym expansion (so a user typing `scifi` will not match `science fiction`).
+4. **It does not understand multi-term intent.** `stranger things` matches only as one literal substring. A synopsis containing the words separately — `"a stranger arrives and strange things start happening"` — is missed entirely, and there is no way to ask for "both words, the closer together the better".
+
+@fig-01-like-vs-intent puts the last three side by side: `LIKE` answers yes or no, while the user had an ordering in mind.
+
+![What `LIKE` returns against what the user wanted. It misses two relevant shows and cannot rank the rest.](figures/01-why-solr/like-vs-intent){#fig-01-like-vs-intent fig-alt="For the search stranger things, LIKE returns only literal substring matches, while the user wanted related titles too, and in ranked order."}
 
 Production search engines solve all four problems with a different data structure: the **inverted index**.
 
 ## 1.2 The inverted index, conceptually
 
 A B-tree maps **row → column value**. An inverted index maps **term → list of rows containing that term**. The asymmetry is the entire point.
+
+![The same three shows stored in both directions. Answering "which shows say *season*?" takes a full read on the left and one lookup on the right.](figures/01-why-solr/two-directions){#fig-01-two-directions fig-alt="The same three shows stored two ways: a table maps each row to its words, an inverted index maps each word to its rows."}
 
 Three show documents:
 
@@ -51,23 +59,33 @@ After lower-casing, tokenizing on whitespace, removing stop words, and stemming 
 | 2     | crown, season, 6                   |
 | 3     | strang, new, world                 |
 
+@fig-01-text-to-terms follows two of the titles through those steps. Watch what happens to `the`: the word is dropped, but the position it occupied is kept.
+
+![Two titles become terms. Each surviving term keeps its original position, which phrase queries rely on later.](figures/01-why-solr/text-to-terms){#fig-01-text-to-terms fig-alt="Two titles pass through tokenizing and lower-casing, stop-word removal and stemming, leaving the terms that get indexed with their positions."}
+
 We "invert" this into a **term dictionary** plus **posting lists**:
 
 ```text
 term       df   postings (docId → tf, positions)
 ---------  ---  --------------------------------------------
 4          1    1→(1,[4])
-6          1    2→(1,[3])
-crown      1    2→(1,[1])
+6          1    2→(1,[4])
+crown      1    2→(1,[2])
 new        1    3→(1,[2])
-season     2    1→(1,[3]), 2→(1,[2])
+season     2    1→(1,[3]), 2→(1,[3])
 strang     1    3→(1,[1])
 stranger   1    1→(1,[1])
 thing      1    1→(1,[2])
 world      1    3→(1,[3])
 ```
 
+![The listing above as a picture, with one posting opened up to show what it stores and which feature needs it.](figures/01-why-solr/inverted-index){#fig-01-inverted-index fig-alt="The term dictionary points each term at a posting list. One posting is enlarged to show document id, term frequency and positions."}
+
 `df` is **document frequency** (how many documents contain the term). For each match Lucene stores `tf` (term frequency in that doc) and optionally positions, payloads, and offsets.
+
+A search for two terms walks two of these lists at once. The shorter list proposes candidates, and the longer one jumps to each (@fig-01-leapfrog).
+
+![Leap-frog intersection. The rare term drives, so most of the common term's list is never examined.](figures/01-why-solr/leapfrog){#fig-01-leapfrog fig-alt="Leap-frog intersection: the short posting list drives, and the long list jumps straight to each candidate, skipping most entries."}
 
 Looking up `stranger` is an `O(log V)` operation in the term dictionary (where V is vocabulary size — typically much smaller than the document count); the posting list itself is a sorted, delta-encoded, block-compressed stream of doc IDs. The conjunction `stranger AND thing` is a **leap-frog intersection** of two sorted streams, skipping with auxiliary skip-lists. The whole operation is fast even at billions of documents. Notice also that Porter stemming maps `strange` to `strang` but `strangers` only to `stranger` (the plural `-s` is stripped; `-er` never is) — three related surface forms, two distinct roots that never collapse together. This is a real quirk of the English Porter stemmer and a recurring source of "why didn't my synonym work?" confusion (covered in §2.4).
 
@@ -79,23 +97,15 @@ The conceptual picture above is what every "inverted index in 5 minutes" blog po
 
 A Lucene index is a directory of **segments**. Each segment is a self-contained mini-index, **write-once and immutable**. New documents land in new segments. Deletes mark old documents as tombstones without rewriting them. A background `MergePolicy` periodically consolidates many small segments into fewer larger ones, and physically drops tombstoned docs in the process.
 
+![The life of a segment: written once, searched alongside its siblings, then merged away. Red dashed shows were deleted after they were written.](figures/01-why-solr/segments){#fig-01-segments fig-alt="New documents land in new small segments. A background merge combines them into one larger segment and drops deleted documents."}
+
 The implication: a Solr "index" is really N independent indexes, and every query runs against all of them in parallel and merges the results. That is also why **lots of tiny segments hurts** — fixed per-segment overhead multiplies.
 
 ### The five data structures a Solr query touches
 
 A single segment contains (at least) five distinct structures, each optimized for a different access pattern:
 
-```{mermaid}
-%%| label: fig-01-lucene-segment
-%%| fig-cap: "The five distinct data structures inside one immutable Lucene segment and what each one is optimized for."
-flowchart LR
-    SEG["Lucene Segment"]
-    SEG --> TD["Term Dictionary<br/>sorted, on-disk map of<br/>term → posting list pointer"]
-    SEG --> POST["Postings<br/>sorted lists of doc-ids<br/>per term (+ optional positions)"]
-    SEG --> DV["Doc Values<br/>column-stride forward index<br/>doc-id → field value"]
-    SEG --> SF["Stored Fields<br/>compressed verbatim copy<br/>of doc content"]
-    SEG --> VEC["Vector Index<br/>HNSW graph for KNN<br/>(only if you index vectors)"]
-```
+![The five data structures inside one immutable segment, drawn in the shape of the data they hold. The colours stay the same for the rest of the book.](figures/01-why-solr/lucene-segment){#fig-01-lucene-segment fig-alt="The five data structures inside one Lucene segment, each drawn in the shape of its data with the question it answers."}
 
 | Structure | Used by | Example access |
 |---|---|---|
@@ -114,6 +124,8 @@ You will see references to specific files (`.tim`, `.doc`, `.dvd`, `.fdt`, `.nvd
 ### Deletes are soft
 
 A document is "deleted" by flipping a bit in a per-segment **live-docs bitset**. The doc stays on disk until a merge rewrites the segment. This is why deletes are essentially free at write time and why `numDocs` (live) and `maxDoc` (live + deleted) diverge until merging catches up.
+
+![A delete flips one bit. The document itself stays on disk, and in `maxDoc`, until a merge.](figures/01-why-solr/soft-deletes){#fig-01-soft-deletes fig-alt="Deleting a document flips one bit in the live-docs bitset. maxDoc still counts it until a merge rewrites the segment."}
 
 ### Going deeper
 
@@ -138,13 +150,17 @@ The simplest case.
 2. `.tip` lookup → `.tim` block → posting list pointer.
 3. Iterate `.doc` postings; for each, score with BM25 using `.nvd` norms; skip if not in `.liv`.
 
+![The casing trap from step 1. A `string` field compares bytes; a lower-casing text field folds all three spellings into one term.](figures/01-why-solr/term-query){#fig-01-term-query fig-alt="On a string field only the exact bytes Netflix match. On a lower-casing text field, all three spellings meet at the same term."}
+
 **Cost:** linear in the number of matching docs. Cheap.
 
 **Production tip — normalize casing at the source.** For facet/filter fields, lowercase (or otherwise canonicalize) in the ingestion layer *before* sending to Solr. Don't try to fix it with a `solr.LowerCaseFilterFactory`-only field type — that path tokenizes, which breaks exact equality matching used by facets. The right pattern is a `StrField` mirror populated by your application code or a `copyField` from a `KeywordTokenizerFactory` + `LowerCaseFilterFactory` pipeline. Either way, the bytes you index and the bytes you query must match.
 
 ### 1.4.2 Boolean query: `q=stranger AND things`, `q=stranger OR things`, `q=stranger NOT love`
 
-- **AND** = leap-frog intersection of posting lists (§1.3.2). Cost grows with the *smaller* posting list because the smaller one drives the cursor and the larger one gets skipped.
+![The three boolean operators applied to the same two posting lists across ten shows.](figures/01-why-solr/boolean){#fig-01-boolean fig-alt="Ten shows, two terms: AND keeps documents in both lists, OR keeps documents in either, NOT removes the second list from the first."}
+
+- **AND** = leap-frog intersection of posting lists (@fig-01-leapfrog). Cost grows with the *smaller* posting list because the smaller one drives the cursor and the larger one gets skipped.
 - **OR** = priority-queue merge of posting lists. Cost grows with the *sum* of posting-list sizes.
 - **NOT** = AND with the complement; in practice Lucene uses the same iterator framework and just skips matches.
 
@@ -159,6 +175,8 @@ Now we need *positions*.
 3. For each candidate, decode the `.pos` entries for both terms in that doc. Look for a position `p_stranger` and a position `p_things` such that `p_things == p_stranger + 1` (or within `slop` for `"stranger things"~2`).
 4. Score only the docs that pass the position check.
 
+![Both shows survive the AND. Only positions reveal which one contains the phrase.](figures/01-why-solr/phrase){#fig-01-phrase fig-alt="Both shows contain both words, so AND accepts both. Only the show where things sits one position after stranger passes the phrase check."}
+
 **Cost:** AND intersection cost + position-stream decode per candidate. Phrase is meaningfully more expensive than the underlying AND. **Implication:** index positions only on fields where you need phrase/proximity. The `omitPositions="true"` field-type attribute on `string` and most analytics fields drops `.pos` entirely.
 
 ### 1.4.4 Prefix query: `q=title:strang*`
@@ -169,16 +187,9 @@ Prefix queries leverage the fact that the term dictionary is **sorted**.
 2. Walk forward, collecting terms as long as they start with `strang` — `strange`, `stranger`, `strangers`, `strangely`, `strangelove`, ...
 3. OR all their posting lists together.
 
-```{mermaid}
-%%| label: fig-01-prefix-query-walk
-%%| fig-cap: "How a trailing-wildcard prefix query walks the sorted term dictionary forward and OR-merges the matching posting lists."
-flowchart LR
-    Q["Query: title:strang*"]
-    Q --> SEEK["1- Seek to first term<br/>starting with 'strang'"]
-    SEEK --> SCAN["2- Walk forward<br/>collect: strange, stranger,<br/>strangers, strangely,<br/>strangelove, ...<br/>STOP at first non-matching term"]
-    SCAN --> OR["3- OR-merge posting lists"]
-    OR --> OUT["candidate doc set"]
-```
+The terms here are shown unstemmed to keep the mechanism visible. Prefix and wildcard terms are *not* stemmed at query time, but the dictionary of a stemmed field such as `text_en` holds stems — so `title:strangers*` finds nothing there, because `strangers` was indexed as `stranger`. Run wildcard queries against an unstemmed copy of the field.
+
+![A prefix query seeks once, walks forward while terms still match, stops at the first miss, then merges the posting lists it collected.](figures/01-why-solr/prefix-walk){#fig-01-prefix-query-walk fig-alt="A prefix query seeks to the first term starting with strang, walks forward while the prefix matches, stops at strap, and merges the posting lists it collected."}
 
 **Cost:** depends on how many terms share the prefix. `strang*` might match 50 terms; `s*` might match 50,000. Lucene auto-rewrites broad prefix queries into a constant-score form to keep this bounded.
 
@@ -196,23 +207,7 @@ Three cases, in order of cost:
 
 **Case 3: Leading wildcard `q=title:*hings`** — the pathological case. There is no leading literal at all, so there is nowhere to seek. Lucene has to scan **every** term in the dictionary and test each against the pattern.
 
-```{mermaid}
-%%| label: fig-01-wildcard-cost
-%%| fig-cap: "Why wildcard cost depends on the leading literal: trailing wildcards scan ~50 terms, embedded ones thousands, and leading wildcards must scan every term in the dictionary."
-flowchart TB
-    subgraph Trailing["Trailing wildcard: strang*"]
-        T1["Seek to 'strang'"] --> T2["Scan forward from there<br/>STOP at first non-match"]
-        T2 --> T3["~50 terms inspected<br/>FAST"]
-    end
-    subgraph Embedded["Embedded wildcard: t?ings"]
-        E1["Seek to 't'"] --> E2["Scan all terms starting with 't'<br/>match each against pattern"]
-        E2 --> E3["~5,000 terms inspected<br/>SLOW-ISH"]
-    end
-    subgraph Leading["Leading wildcard: *hings"]
-        L1["No leading literal"] --> L2["Scan ENTIRE term dictionary<br/>match each against pattern"]
-        L2 --> L3["~10,000,000 terms inspected<br/>VERY SLOW"]
-    end
-```
+![Wildcard cost is set by the characters before the wildcard. With none, every term in the dictionary has to be tested.](figures/01-why-solr/wildcard-cost){#fig-01-wildcard-cost fig-alt="How much of the dictionary each wildcard reads: a trailing wildcard about 50 terms, an embedded one about 5,000, a leading one all 10 million."}
 
 **Cost summary:** a leading literal of even one character (`t?ings`) keeps wildcard queries manageable on most corpora; a truly leading wildcard (`*hings`) does not.
 
@@ -252,6 +247,8 @@ What the parameters mean:
 
 At index time, indexing `"things"` produces two tokens in the inverted index: `things` and `\u0001sgniht` (the marker plus the reverse). At query time, parsing `*hings` triggers the rewrite: Lucene constructs `sgnih*` against the reversed terms and runs it as a fast trailing-wildcard query.
 
+![Why storing terms backwards helps: matches that were scattered become neighbours, so the cheap seek-and-walk works again.](figures/01-why-solr/reversed-wildcard){#fig-01-reversed-wildcard fig-alt="Terms ending in hings are scattered through the normal dictionary. Reversed, they share the prefix sgnih and sit side by side."}
+
 **Trade-off:** index size grows because every term appears twice, and merge throughput drops accordingly. Worth it for fields where leading-wildcard is a real user need; not worth it as a default.
 
 #### When n-grams are a better answer
@@ -276,6 +273,8 @@ At index time, indexing `"things"` produces two tokens in the inverted index: `t
 
 Indexing `"crown"` with min=3 max=6 produces the tokens `cro`, `crow`, `crown`, `row`, `rown`, `own`. A query for `row` now matches without any wildcard at all — it's a regular term query. For prefix-only autocomplete use `EdgeNGramFilterFactory` instead, which only emits prefixes (`c`, `cr`, `cro`, `crow`, `crown`) and avoids the explosion of internal n-grams.
 
+![Every bar is one indexed term. N-grams cover any substring of the word; edge n-grams cover only its beginnings.](figures/01-why-solr/ngrams){#fig-01-ngrams fig-alt="The word crown is indexed as six n-grams, so a plain term query for row matches. Edge n-grams keep only the prefixes."}
+
 **Trade-off:** n-grams produce 5–10× term volume and similarly grow the index. They eliminate query-time wildcard cost entirely, at the price of larger indexes and slower indexing.
 
 #### Which approach when
@@ -295,6 +294,8 @@ Indexing `"crown"` with min=3 max=6 produces the tokens `cro`, `crow`, `crown`, 
 
 Fuzzy matches all terms within a small edit distance of `thinngs` (a few character insertions, deletions, or substitutions — here the extra `n` is a typo). Internally Lucene uses the term dictionary's sorted structure to enumerate candidate terms efficiently — it does *not* compare against every term one by one. Useful when a user mistypes `breking bad` instead of `breaking bad`.
 
+![Fuzzy matching as distance. `~2` accepts everything inside the outer circle, including words the user never meant.](figures/01-why-solr/fuzzy){#fig-01-fuzzy fig-alt="Terms within one edit and two edits of the typo thinngs. Terms three or more edits away are never visited."}
+
 **Cost:** dominated by how many terms fall within the edit-distance window. Short query terms with `~2` produce huge candidate sets; longer terms produce small ones. Requiring the first character(s) to match exactly — `prefixLength=1` or `2` on the dedicated fuzzy query parser, e.g. `{!fuzzy f=title prefixLength=2}thinngs` — is the standard way to keep fuzzy queries tractable on large dictionaries.
 
 If you need misspelling tolerance for *user* input, the spell checker (§3.7) is almost always a better answer than fuzzy queries.
@@ -306,6 +307,8 @@ There are two different stories depending on the field type.
 **For `string` ranges** (e.g., `id:[A TO M]`): walk the term dictionary forward from the lower bound, OR all postings, stop at the upper bound. Same machinery as prefix.
 
 **For numeric `Point` fields** (`pint`, `pfloat`, `pdate` — the default since Solr 7; the deprecated `Trie*` fields were removed in Solr 9): the data is **not** in the inverted index at all. Numeric points use a separate indexed structure optimized for range queries. A range query descends to the relevant subtrees and emits matching doc ids directly — much faster than equivalent term ranges, especially for narrow ranges over wide values. This is why the legacy `TrieIntField` was deprecated in favor of `IntPointField`.
+
+![A numeric range query walks a tree of value blocks. One comparison can discard decades of shows.](figures/01-why-solr/range-points){#fig-01-range-points fig-alt="A numeric range query descends a tree of value blocks, taking blocks wholly inside the range and discarding blocks wholly outside."}
 
 If you want the data structure behind point fields, search for "Lucene BKD tree".
 
@@ -335,6 +338,10 @@ Vector queries skip the inverted index entirely. They walk the **HNSW graph** (t
 
 : Which Lucene data structures each Solr query type reads, and the cost notes that follow from it. {#tbl-01-query-type-summary}
 
+@fig-01-query-map is the same information at a glance.
+
+![Which structure each query type reads. The large dots are the ones to worry about.](figures/01-why-solr/query-map){#fig-01-query-map fig-alt="Which structures each query type reads, as a grid of coloured dots."}
+
 Internalizing this table is the difference between guessing about Solr performance and reasoning about it.
 
 ## 1.5 BM25 in one paragraph, no math
@@ -344,6 +351,8 @@ Each posting contributes a score; the document's score is the sum across query t
 - **Term frequency (TF) with saturation.** Mentioning "stranger" 50 times in a synopsis is not 50× better than mentioning it once. BM25 saturates contribution as TF grows; the `k1` parameter (default `1.2`) controls *where on the curve saturation happens*. Counter-intuitively, **smaller `k1` means TF saturates faster** — the curve flattens sooner, so extra occurrences barely help. Larger `k1` keeps rewarding additional mentions for longer. If you read "k1 controls saturation rate," remember that the relationship is inverse to most people's first guess.
 - **Inverse document frequency (IDF).** Rare terms ("mindhunter") count more than common terms ("season"). `stranger` matching in a corpus where 1% of show titles contain it is far more diagnostic than `the` matching where 99% do.
 - **Length normalization.** A 4-word title `"Stranger Things Season 4"` containing "stranger things" is more relevant than a 2,000-word synopsis that happens to contain the phrase. The `b` parameter (default `0.75`, range `[0, 1]`) controls how aggressively long documents are penalized. `b=0` disables length normalization entirely; `b=1` applies it at full strength. This is the reason for the per-field-per-doc length byte in `.nvd`.
+
+![The three levers as curves, computed from the BM25 formula. Solid dark lines use Solr's defaults, `k1 = 1.2` and `b = 0.75`.](figures/01-why-solr/bm25-levers){#fig-01-bm25-levers fig-alt="Three BM25 curves: term frequency saturates, rare terms weigh more, and long documents are discounted."}
 
 We revisit BM25 with the actual scoring breakdown in Chapter 3.
 
@@ -359,6 +368,8 @@ We revisit BM25 with the actual scoring breakdown in Chapter 3.
 | Large-scale enterprise search with strict OSS licensing and on-prem | **Solr** |
 
 : A decision matrix for picking between Solr, a relational database, a vector database, and Postgres FTS based on the workload. {#tbl-01-engine-decision}
+
+![The same matrix as a sequence of questions. Reaching the bottom is the case for Solr.](figures/01-why-solr/engine-decision){#fig-01-engine-decision fig-alt="A ladder of questions that ends at Solr only when transactions, vectors alone, small Postgres search and log analytics have been ruled out."}
 
 A useful default for greenfield search products in 2026 is: **Solr if you want full Apache 2.0 + first-class faceting + on-prem control; OpenSearch if you want a richer observability ecosystem; Postgres FTS if your search needs are modest and you already have Postgres.**
 
