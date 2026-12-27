@@ -792,7 +792,8 @@ Look for `sizeInBytes` and `numDocs` under `index`. Divide one by the other to g
 **2. Which fields take the space?** Solr can estimate it:
 
 ```bash
-curl 'http://localhost:8983/solr/admin/collections?action=COLSTATUS&collection=shows&rawSize=true'
+curl -G http://localhost:8983/solr/admin/collections \
+     -d action=COLSTATUS -d collection=shows -d rawSize=true
 ```
 
 The answer lists the fields by size under `fieldsBySize`, and the structures under `typesBySize`. Use it to find the big fields, not to plan disks. It estimates the data before compression, reads only a sample of a large index, and can be well off. For our reversed descriptions it reported 4.6 MB, and they really took 8.3 MB. It also puts a heavy load on the disks of the shard leaders, so run it at a quiet time. The [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/collection-management.html#colstatus) explains the options.
