@@ -55,9 +55,9 @@ The Java for the Lucene example, indexing, updating, reindexing, eDisMax, facets
 
 ## Thanks
 
-The text, drawings and code were drafted with Claude (Anthropic) and checked against Solr 10.1 and its source. The mistakes are mine.
+I planned this book, chose what went in it and directed every revision. Claude (Anthropic) drafted the text, drawings and code. The main Java examples are tested against Solr 10.1. The mistakes are mine.
 
-Thanks to the Solr committers and the Lucene community for two decades of patient work, and to the authors of *Solr in Action*, *Relevant Search* and *AI-Powered Search*. Several drawings in Chapter 6 are adapted from *Talk to Solr: Natural-Language Search with MCP*, presented at Community over Code 2026 by Aditya Parikh and Eric Pugh.
+Thanks to the Solr committers and the Lucene community for two decades of patient work, and to the authors of *Solr in Action*, *Relevant Search* and *AI-Powered Search*. Several drawings in Chapter 6 are adapted from my slides for *Talk to Solr: Natural-Language Search with MCP*, which I presented with Eric Pugh at Community over Code 2026.
 
 ---
 
