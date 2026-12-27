@@ -90,25 +90,39 @@ After lower-casing, tokenizing on whitespace, removing stop words, and stemming 
 
 ![Two titles become terms. Each surviving term keeps its original position, which phrase queries rely on later.](figures/01-why-solr/text-to-terms){#fig-01-text-to-terms fig-alt="Two titles pass through tokenizing and lower-casing, stop-word removal and stemming, leaving the terms that get indexed with their positions."}
 
-We "invert" this into a **term dictionary** plus **posting lists**:
+Now turn it around. Instead of listing the words of each show, list the shows of each word. That is the **inverted index**:
 
-```text
-term       df   postings (docId → tf, positions)
----------  ---  --------------------------------------------
-4          1    1→(1,[4])
-6          1    2→(1,[4])
-crown      1    2→(1,[2])
-new        1    3→(1,[2])
-season     2    1→(1,[3]), 2→(1,[3])
-strang     1    3→(1,[1])
-stranger   1    1→(1,[1])
-thing      1    1→(1,[2])
-world      1    3→(1,[3])
-```
+| Term (sorted) | Doc freq | Posting list: doc ID (term freq) → [positions] |
+|:---|:-:|:---|
+| `4` | 1 | 1 (1) → [4] |
+| `6` | 1 | 2 (1) → [4] |
+| `crown` | 1 | 2 (1) → [2] |
+| `new` | 1 | 3 (1) → [2] |
+| `season` | 2 | 1 (1) → [3], 2 (1) → [3] |
+| `strang` | 1 | 3 (1) → [1] |
+| `stranger` | 1 | 1 (1) → [1] |
+| `thing` | 1 | 1 (1) → [2] |
+| `world` | 1 | 3 (1) → [3] |
 
-![The listing above as a picture, with one posting opened up to show what it stores and which feature needs it.](figures/01-why-solr/inverted-index){#fig-01-inverted-index fig-alt="The term dictionary points each term at a posting list. One posting is enlarged to show document id, term frequency and positions."}
+: The inverted index for the three titles. {#tbl-01-inverted-index}
 
-`df` here is short for *document frequency*: how many documents contain the term. (It has nothing to do with the `df` parameter in §1.1.) `tf` is how often the term appears in one document.
+Read the row for `season` like this: the word is in two shows. It is in show 1 once, as the third word, and in show 2 once, also as the third word. If a title used the word twice, say as its third and seventh word, its entry would be `(2) → [3, 7]`.
+
+The first two columns are the **term dictionary**. The third holds the **postings**: one posting for each show that contains the word. Every part is there for a reason:
+
+| Part | What it says | What Solr uses it for |
+|:---|:---|:---|
+| **Term**, sorted | A distinct word | Jumping straight to it, and finding words with the same beginning |
+| **Doc frequency** | How many shows contain it | Scoring: a rare word says more than a common one |
+| **Doc ID**, in order | Which show | Matching, and combining two lists quickly |
+| **Term frequency** | How often it is in this show | Scoring: more mentions count for more |
+| **Positions** | Where it is in this show | Phrases |
+
+: What each part of the inverted index is for. {#tbl-01-inverted-index-parts}
+
+![The same index as a picture, with one posting opened up.](figures/01-why-solr/inverted-index){#fig-01-inverted-index fig-alt="The term dictionary points each term at a posting list and gives its document frequency. One posting is enlarged to show the document id, the term frequency and the positions."}
+
+Take the phrase `"stranger things"`. Its terms are `stranger` and `thing`. Both have a posting for show 1, so show 1 contains both words. The positions are 1 and 2, so they stand side by side, in that order. That is a phrase match, and Solr never had to read the title itself.
 
 A search for two terms walks two of these lists at once. The shorter list proposes candidates, and the longer one jumps to each (@fig-01-leapfrog).
 
@@ -146,7 +160,23 @@ A single segment contains (at least) five distinct structures, each optimized fo
 
 : The five data structures inside a Lucene segment, what each one is for, and an example access pattern. {#tbl-01-lucene-structures}
 
-Two properties of this layout explain most of Solr's performance. The dictionary and the postings are **sorted**, so Solr can jump to a word and skip through its list. Doc values are stored **by column**, so sorting and faceting read one compact column instead of whole documents. A field without doc values can't be sorted on or faceted properly at all (§2.3).
+### One search, step by step
+
+The first four take part in almost every search, so let's watch them work together. Someone searches our three shows for `season` and wants the newest first:
+
+![Searching for `season`, newest first. Each step answers one question and hands its answer to the next.](figures/01-why-solr/search-walk){#fig-01-search-walk fig-alt="Four steps. The term dictionary finds the word season. Its postings list shows 1 and 2. Doc values give their release years, 2022 and 2023, so show 2 comes first. Stored fields supply the two titles."}
+
+**1. The term dictionary: is this word in the index, and where is its list?** It works like the index at the back of a book. The words are sorted, so Solr can jump straight to `season`, just as you would open a paper dictionary near the letter S. Each field has its own dictionary, and each word is in it once, however many shows use it. Next to the word is a pointer to its postings.
+
+**2. Postings: which shows contain it?** In the index of a book, these are the page numbers after the word. Here the list is `1, 2`. The numbers are in order, so Lucene can store just the small gaps between them, and it can skip ahead in a long list.
+
+**3. Doc values: what is the value for this show?** We now have shows 1 and 2, and need their release years. Postings can't help, because they answer the opposite question. They go from a word to its shows, and we want to go from a show to its value. Without another structure, Solr would have to search through every year's list for each show. So Lucene also keeps the values as a **column**, like one column of a spreadsheet: row 1 is 2022, row 2 is 2023. Solr reads two rows and sorts them. Counting for facets works the same way.
+
+For text values such as platforms, the column doesn't repeat the name in every row. `Netflix` is written once, and the rows hold a short number that stands for it.
+
+**4. Stored fields: what do we show?** Only now does Solr fetch the original titles, and only for the results on the page.
+
+So the first two find shows, the third sorts and counts them, and the fourth displays them. If a field lacks one of them, that is the job it can't do. A field without doc values can't be sorted on or faceted properly at all (§2.3).
 
 ### Deletes are soft
 
@@ -363,7 +393,7 @@ The defaults suit most fields, and the [reference guide](https://solr.apache.org
 
 ![Why storing terms backwards helps: matches that were scattered become neighbors, so the cheap seek-and-walk works again.](figures/01-why-solr/reversed-wildcard){#fig-01-reversed-wildcard fig-alt="Terms ending in hings are scattered through the normal dictionary. Reversed, they share the prefix sgnih and sit side by side."}
 
-**Trade-off:** every term is stored twice, so the index grows and indexing slows down. Use it on the few fields that need it.
+**Trade-off:** every term is stored twice, so the field takes almost twice the space and indexing slows down. §3.12 has the measurements, and a way to halve the cost.
 
 #### When n-grams are a better answer
 

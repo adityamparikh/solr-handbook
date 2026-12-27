@@ -6,6 +6,10 @@ It is not a reference manual. The [Apache Solr Reference Guide](https://solr.apa
 
 The book is written for **Solr 10.1**, and its code is tested on that version. If you are moving from Solr 9, start with [Appendix A](back-matter/appendix-upgrade-9-to-10.qmd).
 
+::: {.content-visible when-format="html:js"}
+**Prefer to read offline?** Download the book as a [PDF](https://adityamparikh.github.io/solr-handbook/The-Apache-Solr-Handbook.pdf) or an [EPUB](https://adityamparikh.github.io/solr-handbook/The-Apache-Solr-Handbook.epub).
+:::
+
 ## Who it is for
 
 You write software for a living, and you have used HTTP, SQL and Java or Kotlin. You don't need to know anything about search. The ideas apply in any language, but the client code is Java.

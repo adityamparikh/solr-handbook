@@ -177,22 +177,25 @@ def _(f):
     f.note(24, 354, "\"the\" is gone, but its slot is not: crown keeps position 2, so phrase queries still measure real distance.")
 
 
-@fig("inverted-index", 420, "The term dictionary points each term at a posting list. One posting is enlarged to show document id, term frequency and positions.")
+@fig("inverted-index", 420, "The term dictionary points each term at a posting list and gives its document frequency. One posting is enlarged to show the document id, the term frequency and the positions.")
 def _(f):
-    f.head(30, 32, "Term dictionary", DICT)
-    f.head(250, 32, "Postings", POST)
+    f.head(30, 24, "Term dictionary", DICT)
+    f.note(30, 45, "term", 14)
+    f.text(186, 45, "doc freq", 14, color=MUTED, anchor="middle")
+    f.head(250, 24, "Postings", POST)
+    f.note(250, 45, "doc IDs, in order", 14)
     rows = [("4", "1"), ("6", "2"), ("crown", "2"), ("new", "3"), ("season", "12"), ("strang", "3"), ("stranger", "1"), ("thing", "1"), ("world", "3")]
     for i, (t, ds) in enumerate(rows):
-        y = 70 + i * 36
+        y = 74 + i * 36
         f.box(30, y - 14, 120, 28, t, DICT, 15)
-        f.text(170, y, f"df {len(ds)}", 14, color=MUTED)
+        f.text(186, y, str(len(ds)), 15, "mono", color=INK, anchor="middle")
         f.arrow(212, y, 244, y, POST)
         for j, d in enumerate(ds):
-            f.box(250 + j * 52, y - 14, 44, 28, "doc" + d, POST, 14, solid=(t, d) == ("season", "2"))
-    f.path("M346 200L430 96M346 228L430 330", POST, 1.5, dash="4 4")
+            f.box(250 + j * 52, y - 14, 44, 28, d, POST, 15, solid=(t, d) == ("season", "2"))
+    f.path("M346 204L430 96M346 232L430 330", POST, 1.5, dash="4 4")
     f.rect(430, 80, 352, 262, WHITE, POST, 10, 2)
     f.head(450, 108, "One posting, opened up", POST)
-    for i, (k, v, why) in enumerate([("doc", "2", "which show matched"), ("tf", "1", "how often: feeds scoring"), ("positions", "3", "where: feeds phrase queries")]):
+    for i, (k, v, why) in enumerate([("doc ID", "2", "which show matched"), ("term freq", "1", "how often: for scoring"), ("positions", "3", "where: for phrases")]):
         y = 150 + i * 48
         f.text(450, y, k, 15, "mono", color=MUTED)
         f.box(545, y - 16, 36, 32, v, POST, 17, bold=True)
@@ -327,8 +330,34 @@ def _(f):
     x, y = 20 + 2 * (W + 20), 20 + H + 20
     f.rect(x, y, W, H, "none", LINE, 10, 2, "6 5")
     f.head(x + 14, y + 24, "Remember the colors", size=17)
-    for i, s in enumerate(["Each structure keeps its", "colour in every figure of", "this book. When you see", "amber, a query is in the", "term dictionary. When you", "see green, it is reading", "doc values."]):
+    for i, s in enumerate(["Each structure keeps its", "color in every figure of", "this book. When you see", "amber, a query is in the", "term dictionary. When you", "see green, it is reading", "doc values."]):
         f.text(x + 14, y + 56 + i * 22, s, 15, color=MUTED)
+
+
+@fig("search-walk", 330, "Four steps. The term dictionary finds the word season. Its postings list shows 1 and 2. Doc values give their release years, 2022 and 2023, so show 2 comes first. Stored fields supply the two titles.")
+def _(f):
+    f.box(20, 16, 330, 34, "season, newest first", INK, 16, "sans", True)
+    X = [20, 212, 372, 572]
+    W = [158, 126, 166, 208]
+    heads = [("Term dictionary", DICT, "Is the word here?"), ("Postings", POST, "Which shows?"), ("Doc values", DOCV, "Which year?"), ("Stored fields", STORE, "What to display?")]
+    for i, (x, w, (n, c, q)) in enumerate(zip(X, W, heads)):
+        f.rect(x, 70, w, 214, WHITE, c, 10, 2)
+        f.head(x + 12, 92, n, c, 16)
+        f.note(x + 12, 264, q, 14, color=INK)
+        if i:
+            f.arrow(X[i - 1] + W[i - 1] + 4, 168, x - 5, 168, INK, 3)
+    for i, t in enumerate(["new", "season", "strang", "stranger"]):
+        f.box(32, 114 + i * 33, 134, 28, t, DICT, 15, solid=t == "season")
+    for i, d in enumerate("12"):
+        f.box(226 + i * 50, 152, 42, 34, d, POST, 16, solid=True)
+    f.text(396, 124, "show", 14, color=MUTED, anchor="middle")
+    f.text(474, 124, "release_year", 14, "mono", color=MUTED, anchor="middle")
+    for i, (d, v) in enumerate([("1", "2022"), ("2", "2023"), ("3", "2022")]):
+        f.text(396, 152 + i * 34, d, 15, "mono", i < 2, color=INK if i < 2 else MUTED, anchor="middle")
+        f.box(424, 138 + i * 34, 100, 28, v, DOCV if i < 2 else None, 15, solid=i < 2)
+    for i, (a, b) in enumerate([("The Crown", "Season 6"), ("Stranger Things", "Season 4")]):
+        f.card(584, 112 + i * 66, 184, 56, f"{i + 1}. {a}", [b], STORE, tsize=15)
+    f.note(20, 310, "Show 3 is never read. Only the shows on the posting list reach the later steps.", color=INK)
 
 
 @fig("term-query", 300, "On a string field only the exact bytes Netflix match. On a lower-casing text field, all three spellings meet at the same term.")
