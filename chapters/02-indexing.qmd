@@ -708,7 +708,7 @@ Solr also has a built-in `REINDEXCOLLECTION` command that copies on the server. 
 
 ### 2.9.4 Bulk reindex with SolrJ
 
-This copies one collection into another, a page at a time. `cursorMark` keeps every page equally fast (§3.8).
+This copies one collection into another, a page at a time. `cursorMark` keeps every page equally fast (§3.1).
 
 <!-- snippet: BulkReindexer.java#reindex -->
 ```java
