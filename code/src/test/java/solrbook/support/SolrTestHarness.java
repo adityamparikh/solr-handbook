@@ -7,7 +7,6 @@ import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.client.solrj.jetty.HttpJettySolrClient;
 import org.apache.solr.client.solrj.request.CollectionAdminRequest;
 import org.testcontainers.containers.SolrContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -36,8 +35,9 @@ public final class SolrTestHarness {
   private static final SolrContainer CONTAINER =
       new SolrContainer(DockerImageName.parse(IMAGE))
           .withCollection(SHOWS)
-          // Solr 10.1 opens its port before it can create collections, so wait for the API.
-          .waitingFor(Wait.forHttp("/solr/admin/collections?action=LIST").forPort(8983))
+          // Testcontainers 1.21 passes a bare -DzkRun, which Solr 10.1 refuses. Not needed:
+          // SolrCloud is the default.
+          .withCreateContainerCmdModifier(cmd -> cmd.withCmd("--host", "localhost"))
           // §3.6: the text-to-vector capability ships as the language-models module
           // (named "llm" in Solr 9.8/9.9).
           .withEnv("SOLR_MODULES", "language-models,ltr");

@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.SolrContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
 
@@ -78,7 +77,7 @@ class SecurityIntegrationTest {
     container =
         new SolrContainer(DockerImageName.parse(solrbook.support.SolrTestHarness.IMAGE))
             .withCollection(COLLECTION)
-            .waitingFor(Wait.forHttp("/solr/admin/collections?action=LIST").forPort(8983));
+            .withCreateContainerCmdModifier(cmd -> cmd.withCmd("--host", "localhost"));
     container.start();
     String baseUrl = "http://" + container.getHost() + ":" + container.getSolrPort() + "/solr";
 

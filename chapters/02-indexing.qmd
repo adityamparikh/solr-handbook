@@ -426,7 +426,6 @@ import org.apache.solr.client.solrj.request.SolrQuery;
 import org.apache.solr.common.SolrInputDocument;
 import org.junit.jupiter.api.*;
 import org.testcontainers.containers.SolrContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -438,8 +437,7 @@ class ShowSearchTest {
     static SolrContainer solr = new SolrContainer(
             DockerImageName.parse("solr:10.1.0"))
         .withCollection("shows")     // creates the collection on startup
-        .waitingFor(Wait.forHttp("/solr/admin/collections?action=LIST")
-            .forPort(8983));
+        .withCreateContainerCmdModifier(cmd -> cmd.withCmd("--host", "localhost"));
 
     private SolrClient client;
 
@@ -481,7 +479,7 @@ class ShowSearchTest {
 
 Four details matter:
 
-- **Wait for the API, not the port.** Solr 10.1 opens its port a moment before it can create collections. Without `waitingFor`, the test fails with a 503.
+- **Keep the command modifier.** Testcontainers 1.21 starts Solr with an old flag, `-DzkRun`, that Solr 10.1 refuses. Without this line, the test fails with a 503.
 - **Use an HTTP client, not `CloudSolrClient`.** The container reports its internal address, which your test can't reach. In production, where addresses are reachable, use `CloudSolrClient`.
 - **Keep the container `static`** so it starts once for the class. Between tests, delete the documents instead of restarting it.
 - **Pin the image version.** `solr:latest` will change under you.
