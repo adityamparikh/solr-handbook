@@ -60,6 +60,20 @@ class SearchIntegrationTest {
   }
 
   @Test
+  void jsonFacetsCountOnlyTheMatchingShows() throws Exception {
+    QueryResponse resp =
+        FacetSearch.platformAndYearFacets("crime").process(solr, SolrTestHarness.SHOWS);
+    long found = resp.getResults().getNumFound();
+    assertTrue(found > 0 && found < SeedCatalog.shows().size(), "matches: " + found);
+    long counted =
+        resp.getJsonFacetingResponse().getBucketBasedFacets("genres").getBuckets().stream()
+            .filter(b -> b.getVal().equals("crime"))
+            .mapToLong(BucketJsonFacet::getCount)
+            .sum();
+    assertTrue(counted > 0 && counted <= found, "crime: " + counted);
+  }
+
+  @Test
   void jsonFacetsMatchTheSeedCatalog() throws Exception {
     QueryResponse resp =
         FacetSearch.platformAndYearFacets("*:*").process(solr, SolrTestHarness.SHOWS);

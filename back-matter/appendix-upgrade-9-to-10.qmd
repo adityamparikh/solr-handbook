@@ -5,7 +5,8 @@ A checklist of what usually needs attention. Read the official [Major Changes in
 ## Before you start
 
 - [ ] **Upgrade to the latest 9.x first.** Go straight to 10.1.0 or later from there. Earlier releases have known security holes (§4.13).
-- [ ] **Find out which version created the index.** Solr 10 opens indexes created by Solr 9. An index created by Solr 8 can't be opened, even if it was upgraded and merged since. Reindex it (§2.9).
+- [ ] **Find out which version created the index.** Solr 10 opens indexes created by Solr 9. If yours was created by Solr 8, it needs a step in between.
+- [ ] **For an index created by Solr 8, choose one of two ways.** Reindex from the source into a new collection (§2.9), which is the cleaner way. Or upgrade to Solr 9.11 and rewrite every document there, before you move to 10.1. A single-server Solr has the [`UPGRADEINDEX`](https://solr.apache.org/guide/solr/latest/configuration-guide/coreadmin-api.html#coreadmin-upgradeindex) action for this, and the same page has the steps for SolrCloud. A field that is neither stored nor in `docValues` loses its data, unless a `copyField` fills it. Practice on a copy first.
 - [ ] **Plan the way back.** Once a Solr 10 node has joined the cluster, older nodes refuse to start. Try the rollback in a test cluster.
 - [ ] **Install Java 21 on the servers.** Applications that use SolrJ 10 need Java 17.
 - [ ] **On Kubernetes, upgrade the operator first,** to v0.10.0 or later (§4.12).

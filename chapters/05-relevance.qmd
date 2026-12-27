@@ -348,7 +348,8 @@ The rules are in `elevate.xml`, in the configset. The field type decides how the
 You can also send the rules with each request, and mark pinned shows in the results:
 
 ```text
-q=stranger things&elevateIds=ST-001&excludeIds=MH-001&fl=id,title,[elevated]
+q=stranger things&defType=edismax&qf=title^3 description
+&elevateIds=ST-001&excludeIds=MH-001&fl=id,title,[elevated]
 ```
 
 > **Production tip: keep the rules out of the configset.** If editors change them often, store them in your own database and send `elevateIds` with the request. Nothing in Solr has to be reloaded. More is in the [reference guide](https://solr.apache.org/guide/solr/latest/query-guide/query-elevation-component.html).

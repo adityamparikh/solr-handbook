@@ -60,7 +60,7 @@ Solr:
 ```json
 POST /solr/shows/query
 {
-  "query": "stranger things",
+  "query": "title:(stranger things)",
   "filter": ["status:ongoing"],
   "facet":  { "platforms": { "type": "terms", "field": "platforms" } }
 }

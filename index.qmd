@@ -55,7 +55,7 @@ The Java for the Lucene example, indexing, updating, reindexing, eDisMax, facets
 
 ## Thanks
 
-This book was written with Claude (Anthropic) as a drafting and review partner. The mistakes are mine.
+The text, drawings and code were drafted with Claude (Anthropic) and checked against Solr 10.1 and its source. The mistakes are mine.
 
 Thanks to the Solr committers and the Lucene community for two decades of patient work, and to the authors of *Solr in Action*, *Relevant Search* and *AI-Powered Search*. Several drawings in Chapter 6 are adapted from *Talk to Solr: Natural-Language Search with MCP*, presented at Community over Code 2026 by Aditya Parikh and Eric Pugh.
 
@@ -68,6 +68,6 @@ Illustrated edition, December 2026. © 2026 Aditya Parikh.
 
 The text and drawings are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): share and adapt them for any purpose, with credit to the author. The Apache Solr logo and the screenshots of other products belong to their owners and are not covered by that license. The code is licensed separately, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
-Apache®, Apache Solr™, Apache Lucene™ and Apache ZooKeeper™ are trademarks of the [Apache Software Foundation](https://www.apache.org/). Elasticsearch, OpenSearch, Claude and the other product names are trademarks of their owners. They are used here only to name the products, and this book is not endorsed by any of them.
+Apache®, Apache Solr™, Apache Lucene™ and Apache ZooKeeper™ are trademarks of the [Apache Software Foundation](https://www.apache.org/). Elasticsearch, OpenSearch, Claude and the other product names are trademarks of their owners. They are used here only to name the products. This is an independent book. It is not an official Apache Solr publication, and none of these owners endorse it.
 
 Found a mistake? Please [open an issue](https://github.com/adityamparikh/solr-handbook/issues) or write to aditya.m.parikh@gmail.com.

@@ -64,7 +64,7 @@ For a search page, cap `rows` and `start` in your application, and set **`timeAl
 
 ## 3.2 eDisMax: the parser for search boxes
 
-The default parser expects correct query syntax, and people don't type that. **eDisMax** takes plain words and searches several fields at once. Four parameters do most of the work:
+The default parser expects correct query syntax, and people don't type that. **eDisMax** takes plain words and searches several fields at once. It also makes you say which fields. Without that, Solr searches the default field, `_text_`, which is empty in our schema, and you get no results and no error. Four parameters do most of the work:
 
 - **`qf`** lists the fields to search and how much each one counts: `title^3 description`.
 - **`mm`** says how many of the words must match. `2<-1 5<75%` means: one or two words, all of them; three to five, all but one; more than that, 75 percent.
@@ -142,8 +142,7 @@ Facets are the counts beside a result list: 12 on Netflix, 4 on Max. Use the **J
 
 ```json
 {
-  "query": "stranger things",
-  "filter": ["status:ongoing"],
+  "query": { "edismax": { "query": "crime", "qf": "title^3 description genres" } },
   "limit": 20,
   "facet": {
     "platforms": {
@@ -151,8 +150,7 @@ Facets are the counts beside a result list: 12 on Netflix, 4 on Max. Use the **J
       "field": "platforms",
       "limit": 10,
       "facet": {
-        "avg_rating": "avg(rating)",
-        "ongoing_count": { "type": "query", "q": "status:ongoing" }
+        "avg_rating": "avg(rating)"
       }
     },
     "year_buckets": {
@@ -169,14 +167,16 @@ From Java:
 
 <!-- snippet: FacetSearch.java#facets -->
 ```java
-public static JsonQueryRequest platformAndYearFacets(String query) {
+public static JsonQueryRequest platformAndYearFacets(String userQuery) {
   TermsFacetMap platformFacet =
       new TermsFacetMap("platforms").setLimit(10).withStatSubFacet("avg_rating", "avg(rating)");
   RangeFacetMap yearRange = new RangeFacetMap("release_year", 1990, 2026, 5);
   TermsFacetMap genresFacet = new TermsFacetMap("genres").setLimit(20);
 
   return new JsonQueryRequest()
-      .setQuery(query)
+      .setQuery(userQuery)
+      .withParam("defType", "edismax")
+      .withParam("qf", "title^3 description genres")
       .setLimit(20)
       .withFacet("platforms", platformFacet)
       .withFacet("year_buckets", yearRange)
@@ -213,7 +213,8 @@ Change these only with a judgment list to tell you whether results got better (Â
 A **function query** turns field values into a number you can boost by:
 
 ```text
-q=stranger things&boost=sum(1, def(popularity, 0))
+q=stranger things&defType=edismax&qf=title
+&boost=sum(1, def(popularity, 0))
 ```
 
 `def` supplies a value when the field is empty. Without it, a show with no popularity would be multiplied by zero and drop to the bottom. The [reference guide](https://solr.apache.org/guide/solr/latest/query-guide/function-queries.html) lists the functions.
@@ -240,7 +241,7 @@ This returns the 20 nearest shows. On several shards it is 20 from each one, so 
 
 Comparing the query with every show would be slow. Solr links each show to some of its neighbors and walks from one to the next, always getting closer. The structure is called **HNSW**.
 
-![The walk. The upper layers cover distance, and the bottom layer finds the closest shows.](figures/03-search/hnsw-graph-walk){#fig-03-hnsw-graph-walk fig-alt="The HNSW walk starts at an entry point on a sparse top layer, hops towards the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighbourhood."}
+![The walk. The upper layers cover distance, and the bottom layer finds the closest shows.](figures/03-search/hnsw-graph-walk){#fig-03-hnsw-graph-walk fig-alt="The HNSW walk starts at an entry point on a sparse top layer, hops toward the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighborhood."}
 
 It looks at a few hundred shows instead of all of them. The result is approximate: once in a while a close neighbor is missed. That trade is almost always worth it. The [reference guide](https://solr.apache.org/guide/solr/latest/query-guide/dense-vector-search.html) covers the settings, and the [original paper](https://arxiv.org/abs/1603.09320) covers the algorithm.
 
@@ -248,7 +249,7 @@ It looks at a few hundred shows instead of all of them. The result is approximat
 
 "Shows like this one, **on Netflix**" can mean two things. Solr can look only among Netflix shows, or it can find the nearest shows first and then throw out the ones that aren't on Netflix. The second way can leave you with nothing.
 
-![The same request with the filter applied before and after the walk. Only one of them returns four shows.](figures/03-search/knn-filter-placement){#fig-03-knn-filter-placement fig-alt="Asking for four Netflix neighbours. Filtering first walks only Netflix shows and returns four. Filtering afterwards takes the four nearest shows and discards three."}
+![The same request with the filter applied before and after the walk. Only one of them returns four shows.](figures/03-search/knn-filter-placement){#fig-03-knn-filter-placement fig-alt="Asking for four Netflix neighbors. Filtering first walks only Netflix shows and returns four. Filtering afterwards takes the four nearest shows and discards three."}
 
 Which one you get depends on where `{!knn}` sits. As the **main query**, your filters apply first:
 
@@ -463,7 +464,7 @@ For long text, add `storeOffsetsWithPositions="true"` to the field to keep it fa
 The results for `star wars` shouldn't be a page of spin-offs. **Collapse** keeps the best show in each franchise, and **expand** returns the ones it hid, so you can show "1 more in this franchise".
 
 ```text
-q=star wars
+q=star wars&defType=edismax&qf=title^3 description
 &fq={!collapse field=franchise_id max=rating nullPolicy=expand}
 &expand=true
 &expand.rows=4
@@ -502,7 +503,8 @@ The [reference guide](https://solr.apache.org/guide/solr/latest/query-guide/coll
 Ask Solr. Add **`[explain]`** to `fl`, and every result carries the calculation behind its score:
 
 ```text
-q=stranger things&fl=id,title,score,[explain style=nl]
+q=stranger things&defType=edismax&qf=title
+&fl=id,title,score,[explain style=nl]
 ```
 
 Returns per-doc:

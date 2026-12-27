@@ -646,7 +646,7 @@ Reindex after changing any of these:
 - a `copyField` rule
 - the similarity of a field
 
-Moving from Solr 9 to 10 doesn't force a reindex, but it is a good moment for one. Solr 10 can read an index created by Solr 9. Solr 11 won't, however often it has been upgraded in between. Appendix A has the details, and the [reference guide](https://solr.apache.org/guide/solr/latest/indexing-guide/reindexing.html) has the full list.
+Moving from Solr 9 to 10 doesn't force a reindex, but it is a good moment for one. Solr 10 can read an index created by Solr 9. Each version reads only its own data and that of the version before, so documents that Solr 9 wrote have to be rewritten before Solr 11. Appendix A has the details, and the [reference guide](https://solr.apache.org/guide/solr/latest/indexing-guide/reindexing.html) has the full list.
 
 ### 2.9.2 Keep synonyms out of the index
 

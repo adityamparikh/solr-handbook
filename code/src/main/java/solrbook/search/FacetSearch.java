@@ -20,14 +20,16 @@ public final class FacetSearch {
    * facet, and a genres terms facet — the §3.3 example.
    */
   // snippet:facets
-  public static JsonQueryRequest platformAndYearFacets(String query) {
+  public static JsonQueryRequest platformAndYearFacets(String userQuery) {
     TermsFacetMap platformFacet =
         new TermsFacetMap("platforms").setLimit(10).withStatSubFacet("avg_rating", "avg(rating)");
     RangeFacetMap yearRange = new RangeFacetMap("release_year", 1990, 2026, 5);
     TermsFacetMap genresFacet = new TermsFacetMap("genres").setLimit(20);
 
     return new JsonQueryRequest()
-        .setQuery(query)
+        .setQuery(userQuery)
+        .withParam("defType", "edismax")
+        .withParam("qf", "title^3 description genres")
         .setLimit(20)
         .withFacet("platforms", platformFacet)
         .withFacet("year_buckets", yearRange)

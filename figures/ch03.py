@@ -157,7 +157,7 @@ def _(f):
     f.note(600, 374, "Finds the same meaning", anchor="middle", color=INK)
 
 
-@fig("hnsw-graph-walk", 430, "The HNSW walk starts at an entry point on a sparse top layer, hops towards the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighborhood.")
+@fig("hnsw-graph-walk", 430, "The HNSW walk starts at an entry point on a sparse top layer, hops toward the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighborhood.")
 def _(f):
     pts = [(90, 40), (170, 18), (235, 52), (300, 22), (360, 50), (425, 20), (475, 48), (140, 58), (400, 62)]
     layers = [(20, "Layer 2", "few nodes, long jumps", [0, 4]), (140, "Layer 1", "more nodes", [0, 2, 4, 6]), (260, "Layer 0", "every show", list(range(9)))]

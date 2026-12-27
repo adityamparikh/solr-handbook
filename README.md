@@ -4,6 +4,8 @@
 
 A book for engineers building search with Apache Solr 10: how the index works, schemas, queries, vector search, relevance, clusters, and letting an AI assistant search your data. Read it here: https://adityamparikh.github.io/solr-handbook/
 
+This is an independent book, not an official Apache Solr publication. Apache Solr is a trademark of the Apache Software Foundation.
+
 This repository is the [Quarto](https://quarto.org/) source for the book **and its companion code**. The book sources produce an HTML site, a print-ready PDF, and an EPUB from a single source; the [`code/`](code/) directory is a buildable Gradle project (Solr 10.1, SolrJ 10.1, Java 21) implementing the book's examples, with unit tests and Testcontainers integration tests that run against a real Solr 10.1 in Docker.
 
 ```bash
