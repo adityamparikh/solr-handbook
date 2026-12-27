@@ -26,30 +26,7 @@ Solr 10 also upgraded its underlying engine: the Solr 10 News page states *"Powe
 >
 > The full consolidated 9→10 checklist — server, schema, SolrJ, and post-upgrade verification — is [Appendix A](../back-matter/appendix-upgrade-9-to-10.qmd).
 
-```{mermaid}
-%%| label: fig-04-solrcloud-topology
-%%| fig-cap: "A SolrCloud cluster with three Solr nodes sharing cluster state via a ZooKeeper ensemble, with CloudSolrClient routing requests directly to any node."
-flowchart TB
-    subgraph ZK[ZooKeeper Ensemble - 3 or 5 nodes]
-        Z1[zk-0]
-        Z2[zk-1]
-        Z3[zk-2]
-    end
-    subgraph SC[SolrCloud - N Solr nodes]
-        S1[solr-0<br/>shard1 leader NRT<br/>shard2 NRT]
-        S2[solr-1<br/>shard1 NRT<br/>shard2 leader NRT]
-        S3[solr-2<br/>shard1 PULL<br/>shard2 PULL]
-    end
-    Client[SolrJ CloudSolrClient] -->|HTTP| S1
-    Client -->|HTTP| S2
-    Client -->|HTTP| S3
-    S1 <-->|state.json, live_nodes, configs| Z1
-    S2 <-->|state.json, live_nodes, configs| Z2
-    S3 <-->|state.json, live_nodes, configs| Z3
-    Z1 <--> Z2
-    Z2 <--> Z3
-    Z1 <--> Z3
-```
+![A SolrCloud cluster. Data flows directly between the client and Solr nodes, and ZooKeeper holds only the map.](figures/04-solrcloud/solrcloud-topology){#fig-04-solrcloud-topology fig-alt="SolrJ sends requests straight to three Solr nodes. The nodes keep shared cluster state in a ZooKeeper ensemble, which never handles documents."}
 
 ## 4.2 What ZooKeeper stores
 
@@ -75,22 +52,7 @@ The Solr 10 release notes describe SOLR-17877: *"The SolrCloud Overseer is disab
 - **Shard** — a horizontal slice of the collection. A document belongs to exactly one shard.
 - **Replica** — a physical copy of a shard, hosted on some node. One replica per shard is the **leader**; the others are followers.
 
-```{mermaid}
-%%| label: fig-04-shard-replica-layout
-%%| fig-cap: "A two-shard collection with hash-range partitioning and a mix of NRT leaders, NRT followers, and PULL replicas spread across three Solr nodes."
-flowchart LR
-    subgraph shows [Collection shows]
-      direction TB
-      sh1[shard1<br/>hash range 80000000 to FFFFFFFF]
-      sh2[shard2<br/>hash range 0 to 7FFFFFFF]
-    end
-    sh1 --> r1a[r1 NRT leader on solr-0]
-    sh1 --> r1b[r2 NRT on solr-1]
-    sh1 --> r1c[r3 PULL on solr-2]
-    sh2 --> r2a[r1 NRT leader on solr-1]
-    sh2 --> r2b[r2 NRT on solr-2]
-    sh2 --> r2c[r3 PULL on solr-0]
-```
+![Two shards spread over three nodes, with every shard copied to all of them.](figures/04-solrcloud/shard-replica-layout){#fig-04-shard-replica-layout fig-alt="Two shards each own half of the hash range. Copies of each shard sit on different nodes, so losing one node loses no data."}
 
 ## 4.4 Replica types: NRT, TLOG, PULL
 
@@ -108,6 +70,8 @@ The Solr reference guide defines them succinctly:
 
 : Comparison of the three SolrCloud replica types — NRT, TLOG, PULL — across local indexing, transaction log, leader eligibility, and the workload each one is best for. {#tbl-04-replica-types}
 
+![What each replica type does with an incoming write. The difference is who pays for analysis.](figures/04-solrcloud/replica-types){#fig-04-replica-types fig-alt="NRT replicas analyze and index every document themselves. TLOG replicas keep a log and copy finished segments. PULL replicas only copy segments."}
+
 The header "Indexes locally" in the old version of this table was easy to misread: TLOG replicas *do* write to local disk (their tlog and the pulled segments), they just don't run the analyzer pipeline on incoming writes. That CPU saving is the whole point of the type.
 
 Common production layouts:
@@ -123,47 +87,19 @@ Solr 10 supports two routers:
 - **`compositeId`** (default) — a MurmurHash3 of the id is mapped onto per-shard **hash ranges**: each shard owns a slice of the 32-bit hash space, and the document goes to the shard whose range contains its hash. (Ranges, not modulo — that's what makes SPLITSHARD's range-splitting and prefix routing possible.) Prefix routing (`tenant1!doc-42`) hashes the prefix into the upper bits, co-locating a tenant on a known shard.
 - **`implicit`** — you specify the shard at index time. You're on your own for routing logic. Useful when each shard represents a time bucket or a tenant.
 
+![Composite ids in action. The prefix controls the upper half of the hash, and with it the shard.](figures/04-solrcloud/document-routing){#fig-04-document-routing fig-alt="A plain id is hashed whole, so related shows scatter. With a prefix, the first half of the hash comes from the prefix, so shows sharing it land together."}
+
 > **Production tip — pick a router up front and never change it.** Switching routers requires a full reindex into a new collection.
 
 ## 4.6 Leader election and recovery
 
-```{mermaid}
-%%| label: fig-04-leader-election
-%%| fig-cap: "Leader election after a node crash: ZooKeeper watches fire, the lowest-sequenced follower wins the election znode race, peer-syncs with the survivor, and registers as the new leader."
-sequenceDiagram
-    participant N1 as Node A (leader)
-    participant N2 as Node B (replica)
-    participant N3 as Node C (replica)
-    participant ZK as ZooKeeper
-    Note over N1,ZK: Steady state - A is leader
-    N1->>ZK: ephemeral leader znode (session)
-    N1--xZK: Node A crashes, session expires
-    ZK-->>N2: watch fires
-    ZK-->>N3: watch fires
-    N2->>ZK: create sequential ephemeral znode<br/>under /collections/shows/leader_elect/shard1/election
-    N3->>ZK: create sequential ephemeral znode<br/>under /collections/shows/leader_elect/shard1/election
-    ZK-->>N2: you are next in line
-    N2->>N3: peer sync - compare tlog versions
-    N3-->>N2: tlog hash and version
-    N2->>ZK: register as new leader
-    Note over N2,N3: New leader, N3 follows
-```
+![Leader election. The queue exists before the crash, so the successor is already decided.](figures/04-solrcloud/leader-election){#fig-04-leader-election fig-alt="Replicas queue for leadership before anything fails, each watching the one ahead. When the leader's session ends, the next in line is notified, syncs and takes over."}
 
-Leader election is a ZooKeeper sequential ephemeral-node race. The candidate with the lowest sequence number becomes leader after running a **peer sync** (compare tlog versions with peers; if too far behind, do a full **replication recovery** from the new leader).
+Leader election is a queue rather than a race. When a replica starts, it creates a *sequential ephemeral* znode under `/collections/shows/leader_elect/shard1/election`, and ZooKeeper numbers it. The lowest number leads, and every other replica watches the znode just ahead of its own. When the leader's session ends, its znode disappears and only the next in line is notified. That replica becomes leader after running a **peer sync** (compare tlog versions with peers; if too far behind, do a full **replication recovery** from the new leader).
 
 The replica recovery state machine:
 
-```{mermaid}
-%%| label: fig-04-replica-recovery
-%%| fig-cap: "The replica recovery state machine: a node transitions from DOWN through RECOVERING to ACTIVE, falling back to RECOVERY_FAILED with retry on peer-sync failure."
-stateDiagram-v2
-    [*] --> DOWN
-    DOWN --> RECOVERING : node came up
-    RECOVERING --> ACTIVE : peer sync OK
-    RECOVERING --> RECOVERY_FAILED : peer sync failed
-    RECOVERY_FAILED --> RECOVERING : retry with backoff
-    ACTIVE --> DOWN : node lost
-```
+![The states of a replica after its node returns, and the two ways it can catch up.](figures/04-solrcloud/replica-recovery){#fig-04-replica-recovery fig-alt="A replica goes from down to recovering to active. A small gap is closed from a peer's log, and a large gap needs a full copy of the index."}
 
 ## 4.7 The Collections API in SolrJ
 
@@ -209,38 +145,7 @@ bin/solr zk upconfig -n shows_configset -d /path/to/local/configset -z zk-0:2181
 
 ## 4.9 Distributed query flow
 
-```{mermaid}
-%%| label: fig-04-distributed-query
-%%| fig-cap: "The two-phase distributed query: every shard returns top-K IDs in parallel, the aggregator merges to a global top-K, then refetches full documents only for the survivors."
-sequenceDiagram
-    participant C as Client (CloudSolrClient)
-    participant N as Receiving node (any node)
-    participant L1 as shard1 replica
-    participant L2 as shard2 replica
-    participant L3 as shard3 replica
-    C->>N: GET /solr/shows/select?q=...
-    Note over N: Phase 1 - top-K IDs from each shard
-    par
-        N->>L1: distrib=false, fl=id score, rows=20
-        L1-->>N: 20 IDs and scores
-    and
-        N->>L2: distrib=false, fl=id score, rows=20
-        L2-->>N: 20 IDs and scores
-    and
-        N->>L3: distrib=false, fl=id score, rows=20
-        L3-->>N: 20 IDs and scores
-    end
-    Note over N: Merge to global top 20 by score
-    Note over N: Phase 2 - fetch full fields for global top-K
-    par
-        N->>L1: ids=[...]
-        L1-->>N: docs
-    and
-        N->>L2: ids=[...]
-        L2-->>N: docs
-    end
-    N-->>C: merged response
-```
+![The two phases of a distributed query. Full documents are fetched only for the final page.](figures/04-solrcloud/distributed-query){#fig-04-distributed-query fig-alt="A two-phase distributed query. First every shard returns only ids and scores. The aggregator merges them, then fetches full documents just for the winners."}
 
 This **two-phase distributed search** is a Lucene/Solr classic: phase 1 gets IDs+scores from every shard, phase 2 pulls the full documents only for the global top-K. Faceting is similarly two-phased with refinement to fix counts at shard boundaries.
 
@@ -257,6 +162,8 @@ This **two-phase distributed search** is a Lucene/Solr classic: phase 1 gets IDs
 | Need higher availability | no | yes |
 
 : Decision matrix for whether a given scaling symptom calls for adding shards, adding replicas, or both. {#tbl-04-scaling-decision}
+
+![Shards divide the work of one query. Replicas let more queries run at the same time.](figures/04-solrcloud/scaling-shards-replicas){#fig-04-scaling-shards-replicas fig-alt="Adding shards splits the documents so each piece is smaller. Adding replicas copies them so more queries can run at once."}
 
 **Sharding has a cost**: every distributed query fans out to every shard. Below ~50–100M docs per shard, additional shards usually hurt latency more than they help. The sweet spot in 2026 is typically 50M–200M docs per shard.
 
@@ -377,45 +284,15 @@ spec:
 
 The Apache Solr Operator GKE walkthrough recommends, for production deployments, defining the `ZookeeperCluster` outside the SolrCloud CR and pointing to it via `spec.zookeeperRef.connectionInfo`. The pod anti-affinity above spreads pods across nodes (required) and prefers spreading them across zones (preferred). Pods carry the `solr-cloud=<name>` label automatically.
 
-```{mermaid}
-%%| label: fig-04-k8s-operator-topology
-%%| fig-cap: "How the Apache Solr Operator turns a SolrCloud custom resource into a StatefulSet of Solr pods with PVCs, a headless service, and an external ZooKeeper ensemble."
-flowchart TB
-    subgraph K8s[Kubernetes Cluster]
-        OP[solr-operator Pod]
-        subgraph ns[Namespace - solr]
-            CR[SolrCloud CR<br/>kind=SolrCloud]
-            SS[StatefulSet prod-solr]
-            P0[Pod solr-0 + PVC]
-            P1[Pod solr-1 + PVC]
-            P2[Pod solr-2 + PVC]
-            SVC[Service solr-headless]
-        end
-        subgraph ZK[Namespace - zk]
-            ZK0[zk-0]
-            ZK1[zk-1]
-            ZK2[zk-2]
-        end
-    end
-    OP -- watches --> CR
-    OP -- creates --> SS
-    SS --> P0
-    SS --> P1
-    SS --> P2
-    P0 --> ZK0
-    P1 --> ZK1
-    P2 --> ZK2
-    Client[App] --> SVC
-    SVC --> P0
-    SVC --> P1
-    SVC --> P2
-```
+![What the Solr Operator builds from one `SolrCloud` resource.](figures/04-solrcloud/k8s-operator-topology){#fig-04-k8s-operator-topology fig-alt="You apply a SolrCloud resource. The operator watches it and creates a StatefulSet of Solr pods with their own disks, a headless service, and links to ZooKeeper."}
 
 The operator handles: StatefulSet creation, headless service, PVC templates, rolling restarts on config change, TLS cert mounting, optional Prometheus exporter sidecar, and (in newer versions) managed scale up/scale down with replica balancing on Solr 9.3+.
 
 ## 4.13 Securing the cluster
 
 Everything so far assumed a trusted network. Out of the box, Solr has **no authentication, no authorization, and no TLS** — anyone who can reach port 8983 can read every document, delete every collection, and edit every config. Solr's CVE history is mostly stories about clusters that should never have been reachable in the first place. Treat the following as the floor for any deployment that holds non-public data.
+
+![The four gates between a caller and your data. This section closes them one at a time.](figures/04-solrcloud/security-layers){#fig-04-security-layers fig-alt="A request passes four gates: network, TLS, authentication and authorization. Each stops a different attacker, and authorization lets unmatched requests through by default."}
 
 ### Rule zero: network posture
 

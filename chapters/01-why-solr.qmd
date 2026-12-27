@@ -209,7 +209,7 @@ Three cases, in order of cost:
 
 ![Wildcard cost is set by the characters before the wildcard. With none, every term in the dictionary has to be tested.](figures/01-why-solr/wildcard-cost){#fig-01-wildcard-cost fig-alt="How much of the dictionary each wildcard reads: a trailing wildcard about 50 terms, an embedded one about 5,000, a leading one all 10 million."}
 
-**Cost summary:** a leading literal of even one character (`t?ings`) keeps wildcard queries manageable on most corpora; a truly leading wildcard (`*hings`) does not.
+**Cost summary** (measured in §3.13)**:** a leading literal of even one character (`t?ings`) keeps wildcard queries manageable on most corpora; a truly leading wildcard (`*hings`) does not.
 
 #### The `ReversedWildcardFilterFactory` fix
 

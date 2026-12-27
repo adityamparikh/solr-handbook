@@ -32,7 +32,7 @@ solr-handbook/
 ├── chapters/
 │   ├── 01-why-solr.qmd      # inverted index, Lucene internals, query cost model
 │   ├── 02-indexing.qmd      # schema, analyzers, SolrJ, partial updates, reindex
-│   ├── 03-search.qmd        # eDisMax, faceting, vector / HNSW, RRF
+│   ├── 03-search.qmd        # eDisMax, faceting, vectors, partial + exact, query cost
 │   ├── 04-solrcloud.qmd     # ZooKeeper, leader election, recovery, Kubernetes
 │   ├── 05-relevance.qmd     # signals, LTR, judgment lists, the relevance loop
 │   ├── 06-mcp.qmd           # MCP primitives, Spring AI MCP, GraalVM native image
@@ -41,6 +41,7 @@ solr-handbook/
 │   ├── closing.qmd
 │   ├── references.qmd
 │   └── book-index.qmd       # alphabetical topic index
+├── figures/                 # scripts that draw every illustration (chNN.py, kit.py)
 ├── Makefile                 # render targets
 ├── code/                    # companion code — Gradle project, SolrJ 10, Testcontainers
 │   ├── src/main/java/solrbook/   # indexing, search, relevance examples from the book
@@ -59,14 +60,14 @@ solr-handbook/
 |---|---|---|---|
 | HTML book site | `make html` | `_book/index.html` | Default Quarto Book theme; navigable sidebar; search; light/dark theme. |
 | Print-ready PDF | `make pdf` | `_book/Apache-Solr-A-Practical-Engineering-Handbook.pdf` | KOMA-Script `scrbook`, Letter, 11pt, TeX Gyre Pagella + Heros + Fira Code. |
-| EPUB e-book | `make epub` | `_book/Apache-Solr-A-Practical-Engineering-Handbook.epub` | Kindle / Apple Books / Kobo. Mermaid diagrams render to SVG inside. |
+| EPUB e-book | `make epub` | `_book/Apache-Solr-A-Practical-Engineering-Handbook.epub` | Kindle / Apple Books / Kobo. Illustrations are SVG. |
 
 The same `_quarto.yml` produces all three. Figure and table numbering is consistent across formats: `Figure 6.1`, `Table 6.3`, etc.
 
 ## Authoring conventions
 
-- **Illustrations.** Chapter 1 uses drawn illustrations from `figures/chNN.py`, built on the small kit in `figures/kit.py`. Edit the script and run `make figures` (needs Python with `fonttools` and `brotli`, plus `rsvg-convert`). It writes an SVG for HTML and EPUB and a PDF for print, both committed, so a normal book build needs none of this. Reference figures without an extension: `![caption](figures/01-why-solr/leapfrog){#fig-01-leapfrog fig-alt="…"}`. Colours carry meaning and are listed at the top of `kit.py`.
-- **Diagrams.** In the other chapters, most diagrams are [Mermaid](https://mermaid.js.org/) inside ` ```{mermaid} ` Quarto blocks; each carries a `%%| label: fig-NN-slug` and a `%%| fig-cap: "…"` so it shows up in the figure list and is cross-referenceable. A handful of Chapter 6 figures are raster images cropped from the companion conference talk (stored in `chapters/figures/06-mcp/` and referenced as `![caption](…){#fig-…}`) rather than Mermaid.
+- **Illustrations.** Every diagram is a drawn illustration from `figures/chNN.py`, built on the small kit in `figures/kit.py`. Edit the script and run `make figures` (needs Python with `fonttools` and `brotli`, plus `rsvg-convert`). It writes an SVG for HTML and EPUB and a PDF for print, both committed, so a normal book build needs none of this. Reference figures without an extension: `![caption](figures/01-why-solr/leapfrog){#fig-01-leapfrog fig-alt="…"}`. Colours carry meaning and are listed at the top of `kit.py`.
+- **Screenshots.** The Solr admin UI, MCP Inspector and Claude Desktop images are raster files in `chapters/figures/02-admin-ui/` and `chapters/figures/06-mcp/`.
 - **Tables.** Pandoc tables; major ones carry a trailing caption `: Caption text {#tbl-NN-slug}` for cross-referencing.
 - **Cross-references in prose.** `@fig-06-mcp-architecture` becomes "Figure 6.1"; `@tbl-06-primitives` becomes "Table 6.1". Section references stay textual (`see §6.3`).
 - **Callouts.** Block-quotes prefixed with `**Production tip — …**` or `**Solr 9 difference — …**` for hard-won operational advice and version-drift warnings.
@@ -89,7 +90,7 @@ The "official" macOS installers (`brew install --cask quarto`, `brew install --c
 
 1. Edit the chapter file in `chapters/` (or `index.qmd` / a back-matter file).
 2. `make preview` opens a live-reload HTML view at <http://localhost:4848>. Saves trigger an incremental re-render.
-3. Before pushing, run `make` to confirm all three formats build cleanly. Quarto fails the build on broken cross-references, missing labels, or invalid Mermaid syntax.
+3. Before pushing, run `make` to confirm all three formats build cleanly. Quarto fails the build on broken cross-references, or missing labels.
 
 ## License
 

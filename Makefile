@@ -83,7 +83,7 @@ install-tex:
 	  echo "TinyTeX already installed at $(TLBIN)"; \
 	fi
 	@$(TLBIN)/tlmgr install \
-	  tex-gyre tex-gyre-math microtype fvextra xurl koma-script \
+	  tex-gyre tex-gyre-math dejavu microtype fvextra xurl koma-script \
 	  collection-fontsrecommended collection-fontsextra biber biblatex 2>&1 | tail -3
 
 # Expose TeX Gyre OTFs to macOS so they're visible to any system app (Pages,

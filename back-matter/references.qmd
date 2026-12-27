@@ -82,7 +82,6 @@ Browse: <https://issues.apache.org/jira/projects/SOLR>
 - **Quepid** — relevance workbench. <https://github.com/o19s/quepid>
 - **Testcontainers Solr module.** <https://java.testcontainers.org/modules/solr/>
 - **Apache Solr Docker image.** <https://hub.docker.com/_/solr>
-- **Mermaid.** <https://mermaid.js.org/>
 - **Jib** (Docker images without a daemon). <https://github.com/GoogleContainerTools/jib>
 - **Grafana LGTM stack** (Loki, Grafana, Tempo, Mimir). <https://github.com/grafana/docker-otel-lgtm>
 - **OpenTelemetry.** <https://opentelemetry.io/>

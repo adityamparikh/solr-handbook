@@ -27,33 +27,15 @@ A Solr query is a set of HTTP parameters. The important ones:
 
 : The core Solr query parameters every search request is built from, with what each one controls and a concrete example. {#tbl-03-query-anatomy}
 
-```{mermaid}
-%%| label: fig-03-query-lifecycle
-%%| fig-cap: "Lifecycle of a Solr query from the SolrJ client through the search handler, query parser, Lucene IndexSearcher, and facet component back to JSON."
-sequenceDiagram
-    participant C as Client (SolrJ)
-    participant N as Solr Node (HTTP)
-    participant SH as Search Handler
-    participant QP as Query Parser
-    participant L as Lucene IndexSearcher
-    participant FC as Facet Component
-    C->>N: GET /solr/shows/select?q=...
-    N->>SH: dispatch
-    SH->>QP: parse(q, fq, defType)
-    QP-->>SH: Query tree (BooleanQuery, etc.)
-    SH->>L: search(query, topN, sort)
-    L-->>SH: TopDocs
-    SH->>FC: compute facets on doc set
-    FC-->>SH: facet counts
-    SH-->>N: NamedList
-    N-->>C: JSON
-```
+![The stations of a query, with the number of shows each one touches. Colours show which structure is being read.](figures/03-search/query-lifecycle){#fig-03-query-lifecycle fig-alt="A query moves through five stations: parse, match, filter, score and collect, then fetch and facet, each reading a different structure."}
 
 ### `q` vs. `fq`, and the caches behind them
 
 The single most consequential line in that table is the difference between `q` and `fq`, because it decides what Solr can cache. A clause in `q` contributes to the score, so its result depends on the whole query and can't be reused. A clause in `fq` only restricts the result set — same filter, same documents, every time — so Solr stores the matching doc-id set in the **filterCache** and reuses it across every subsequent request that asks for the same filter string, byte for byte.
 
 That "byte for byte" is the part people get wrong. `fq=status:ongoing` and `fq=status:"ongoing"` are two cache entries. `fq=added_at:[NOW-7DAYS TO NOW]` is a *new* cache entry on every request, because `NOW` resolves to the current millisecond — round it (`NOW/DAY-7DAYS TO NOW/DAY`) and one entry serves the whole day.
+
+![Why unscored conditions belong in `fq`: the first request pays for the filter, and later ones reuse it.](figures/03-search/filter-cache){#fig-03-filter-cache fig-alt="Three searches with the same Netflix filter. The first computes the filter and caches it, and the next two reuse it."}
 
 Three caches matter, all configured in `solrconfig.xml` under `<query>` and all reported per-collection in `/admin/metrics` (§4.14):
 
@@ -78,11 +60,15 @@ Two local params override the default behaviour per filter:
 &fq={!frange l=0.8 cache=false cost=200}popularity       # expensive: evaluate last, per surviving doc
 ```
 
+![Filters as a funnel. The expensive check runs last, on the few shows that are left.](figures/03-search/filter-order){#fig-03-filter-order fig-alt="Cheap filters shrink fifty million shows first, so the expensive post-filter function runs on only a few thousand."}
+
 > **Production tip — a low `filterCache` hit ratio is a *design* signal, not a sizing signal.** Before enlarging the cache, look at what's actually being cached. Nine times out of ten the fix is rounding a date, hoisting a per-user predicate into `{!cache=false}`, or normalising the filter string your application generates so the same logical filter always produces the same bytes.
 
 ### Pagination, and the two ways to go deep
 
 `start`/`rows` is fine for the first few pages and quadratically bad after that: a distributed request for `start=100000&rows=10` makes *every shard* return its top 100,010 documents so the aggregator can merge and discard 100,000 of them. Two alternatives:
+
+![Page 10,001 fetched both ways. Deep paging makes every shard send everything that came before.](figures/03-search/deep-paging){#fig-03-deep-paging fig-alt="To show results 100,001 to 100,010, each of three shards must return 100,010 rows. With cursorMark each returns ten."}
 
 - **`cursorMark`** (§2.9.4) — constant cost per page, requires a sort ending in the `uniqueKey`, and gives you a stateless "next page" token. This is what you want for exports, reindexes, and any "scroll through everything" API.
 - **The `/export` handler** — streams a complete sorted result set off docValues with no pagination at all. Used by Streaming Expressions (§5.2); every field in `fl` and `sort` must have `docValues="true"`.
@@ -113,6 +99,8 @@ Key eDisMax params:
 | `boost` | Multiplicative boost function |
 
 : The eDisMax parameters that matter in production, covering per-field boosts, phrase boosts, slop, minimum-should-match, tie-breaking, and additive plus multiplicative boosting. {#tbl-03-edismax-params}
+
+![How eDisMax builds one score: best field per word, summed, then phrase and query boosts, then the multiplier.](figures/03-search/edismax-scoring){#fig-03-edismax-scoring fig-alt="eDisMax scores each word against each field, keeps the best field for each word, adds the words, then adds phrase boosts and multiplies by recency."}
 
 A realistic shows-catalog query — "find a stranger-things-like show on Netflix, prefer newer and ongoing series":
 
@@ -236,6 +224,8 @@ QueryResponse resp = req.process(client, "shows");
 
 > **Production tip — facet on `docValues=true` string fields.** Faceting on a tokenized text field gives you stems instead of category names. Faceting on a non-`docValues` field allocates a giant uninverted field cache on heap.
 
+![A terms facet on `platforms`, counted from the doc-values column. These are the real totals for the seed catalog.](figures/03-search/facet-counting){#fig-03-facet-counting fig-alt="Faceting reads the platforms column for every matching show and adds one to that platform's counter, giving Netflix 12, Max 4 and so on."}
+
 ## 3.4 Matching tools
 
 | Need | Syntax |
@@ -251,7 +241,7 @@ QueryResponse resp = req.process(client, "shows");
 
 : A cheat sheet of the eight common matching idioms — exact, prefix, wildcard, fuzzy, phrase, slop, range, boolean — with the literal query syntax for each. {#tbl-03-matching-cheatsheet}
 
-The execution costs of each of these are covered in detail in §1.4. The short version: wildcards and leading-wildcards are slow; fuzzy queries are slower. If you need spelling tolerance, prefer the Spell Checker (§3.7) or an n-gram field. If you need leading-wildcard, use `ReversedWildcardFilterFactory` at index time.
+The execution costs of each of these are covered in detail in §1.4. The short version: a leading wildcard is the slow one, because it tests every term in the dictionary, while prefix and fuzzy queries can skip most of it (measured in §3.13). To combine partial and exact matching in one search box, see §3.12. If you need spelling tolerance, prefer the Spell Checker (§3.7) or an n-gram field. If you need leading-wildcard, use `ReversedWildcardFilterFactory` at index time.
 
 ## 3.5 Relevance scoring — BM25 in honest detail
 
@@ -271,6 +261,8 @@ score(D,Q) =  Σ  IDF(t) · ─────────────────�
               t∈Q          tf(t,D) + k1 · (1 - b + b · |D|/avgdl)
 ```
 
+This is the textbook form. Lucene's `BM25Similarity` leaves out the constant `(k1 + 1)` in the numerator, so the scores you see in `[explain]` are smaller by that factor. It multiplies every document equally, so the ranking is the same.
+
 What each piece means:
 
 - **`tf(t,D)`** — how many times term `t` appears in document `D`.
@@ -285,6 +277,8 @@ The shape of the formula is the entire story:
 - The **numerator** is roughly proportional to `tf(t,D)` but capped: as `tf` grows large, the contribution approaches a horizontal asymptote. Repeated mentions of a term yield diminishing returns. That's **saturation**, controlled by `k1`.
 - The **denominator** contains `(1 - b + b · |D|/avgdl)`. When the document is the average length, this term is `1`. When the document is longer than average, the denominator grows and the score shrinks. That's **length normalization**, controlled by `b`. Set `b=0` to disable it entirely; set `b=1` for full normalization.
 - **`IDF(t)`** is a per-term multiplier in front. A term appearing in 1% of documents gets a much larger IDF than a term appearing in 50%. This is why rare terms dominate scoring.
+
+![The formula as Lucene computes it, for four cases. Rarity sets the scale, repetition fades, and length discounts.](figures/03-search/bm25-parts){#fig-03-bm25-parts fig-alt="The BM25 score of one term is its rarity multiplied by a frequency part that is squashed below one and adjusted for document length."}
 
 Intuition for the levers:
 
@@ -321,23 +315,7 @@ This multiplies score by `popularity × (1 / (age_factor + 1))` — so a stale b
 
 Before walking into the vector mechanics, it helps to see how lexical and vector retrieval sit *side by side* in the same Solr collection. At indexing time, every document feeds two completely separate index structures within the same segment:
 
-```{mermaid}
-%%| label: fig-03-lexical-vector-pipelines
-%%| fig-cap: "The two parallel indexing pipelines inside a single Solr segment: the analyzer builds an inverted index while the embedding model populates the HNSW vector graph."
-flowchart TB
-    DOC["DOCUMENT<br/>'Apache Solr powers fast scalable search'"]
-    DOC --> TXT["TEXT ANALYSIS<br/>(Lucene analyzer chain)"]
-    DOC --> EMB["EMBEDDING MODEL<br/>(external service, called by your app —<br/>or by Solr itself via the<br/>language-models module)"]
-
-    TXT --> TOK["Tokens:<br/>apach, solr, power,<br/>fast, scalabl, search"]
-    EMB --> VEC["Vector: 384 or 1536 floats<br/>[0.12, -0.45, 0.78, ..., 0.33]"]
-
-    TOK --> INV["INVERTED INDEX<br/>(.tim / .doc / .pos)<br/><br/>apach  → [doc1, doc5]<br/>solr   → [doc1, doc3]<br/>search → [doc1, doc2]<br/>..."]
-    VEC --> HNSW["HNSW GRAPH<br/>(.vec / .vex / .vem)<br/><br/>Each node = 1 vector<br/>Edges = nearest neighbors<br/>Multi-layer graph"]
-
-    INV --> SEG["SOLR SEGMENT<br/>(one set of files on disk)"]
-    HNSW --> SEG
-```
+![One show, two indexes. Both live in the same segment, so one update keeps them in step.](figures/03-search/lexical-vector-pipelines){#fig-03-lexical-vector-pipelines fig-alt="One show description feeds two structures. The analyzer produces terms for the inverted index, and the embedding model produces a vector for the HNSW graph."}
 
 The same `SolrInputDocument` you indexed in §2.6 populated *both* sides: the tokenized `title` and `description` fields built the inverted index; the `embedding` field built the HNSW graph. At query time, two parallel paths read from those two structures and produce two ranked lists. Then a fusion step combines them.
 
@@ -355,39 +333,7 @@ That syntax says: "find the top-20 nearest neighbors of the given query vector i
 
 HNSW is a **layered proximity graph**. Every vector you index becomes a node. Edges connect each node to its approximate nearest neighbors (up to `M = hnswM`, default 16; this schema attribute was named `hnswMaxConnections` in Solr 9.x and was renamed — along with `hnswBeamWidth` → `hnswEfConstruction` — in Solr 10). The trick: not every node lives on every layer. A small fraction of nodes are randomly promoted to higher layers, where they form a sparser graph with longer edges. The top layer has only a handful of nodes; the bottom layer (layer 0) has every node.
 
-```{mermaid}
-%%| label: fig-03-hnsw-graph-walk
-%%| fig-cap: "The HNSW layered greedy walk: enter at a sparse top layer, jump to the locally closest neighbor, descend layer by layer, and exhaust the dense bottom layer."
-flowchart TB
-    Q(("query<br/>vector"))
-    subgraph L3["Layer 3 — sparsest, long jumps"]
-        L3A(("entry<br/>point"))
-    end
-    subgraph L2["Layer 2"]
-        L2A(("○"))
-        L2B(("○"))
-    end
-    subgraph L1["Layer 1"]
-        L1A(("○"))
-        L1B(("○"))
-        L1C(("○"))
-    end
-    subgraph L0["Layer 0 — every vector, dense"]
-        L0A(("○"))
-        L0B(("○"))
-        L0C(("★ closest"))
-        L0D(("○"))
-        L0E(("○"))
-    end
-    Q -.->|"1- Enter at top"| L3A
-    L3A -->|"2- Greedy: jump to<br/>closest neighbor,<br/>descend"| L2A
-    L2A --> L2B
-    L2B -->|"3- Descend"| L1B
-    L1B --> L1C
-    L1C -->|"4- Descend to layer 0"| L0C
-    L0C -->|"5- Exhaust local<br/>neighborhood"| L0B
-    L0C --> L0D
-```
+![The HNSW walk. Upper layers cover distance quickly, and the bottom layer finds the closest show.](figures/03-search/hnsw-graph-walk){#fig-03-hnsw-graph-walk fig-alt="The HNSW walk starts at an entry point on a sparse top layer, hops towards the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighbourhood."}
 
 The walk has two phases — a greedy descent through the upper layers, then a wider sweep at layer 0:
 
@@ -409,6 +355,8 @@ Real vector queries almost never run unfiltered — "shows like this one, **on N
 
 - **Pre-filter**: restrict the HNSW walk to documents that pass the filter, *then* find the top-K among them. You always get `topK` valid results (if that many exist).
 - **Post-filter**: find the global top-K first, *then* throw away the ones that fail the filter. If your user wanted Netflix and the 10 nearest neighbors are all on Max, you return **zero results** — with nothing wrong in the logs.
+
+![The same request with the filter applied before and after the walk. Only one of them returns four shows.](figures/03-search/knn-filter-placement){#fig-03-knn-filter-placement fig-alt="Asking for four Netflix neighbours. Filtering first walks only Netflix shows and returns four. Filtering afterwards takes the four nearest shows and discards three."}
 
 Solr's defaults depend on *the position of `{!knn}` in the request*, and this is the part to commit to memory. When `{!knn}` is the **main query**, `fq` filters are pre-filters — the reference guide: *"fq filters in the request (that are not Solr Post Filters) will be combined to form an implicit Graph Pre-Filter."*
 
@@ -438,6 +386,8 @@ Three local params give you explicit control:
 The HNSW graph walk finds candidates close to the query, but "close" needs a distance metric. The most common for embedding vectors is **cosine similarity**: it measures the *angle* between two vectors, ignoring their magnitudes.
 
 Two vectors pointing in the same direction → cosine `1.0`. Perpendicular → `0.0`. Opposite → `-1.0`. In practice with real text embeddings you almost always see values in roughly `[0.0, 1.0]` — strongly negative similarities are rare because nothing in natural-language space points the *opposite* direction of anything else.
+
+![Cosine similarity as an angle, using the four shows from the example below.](figures/03-search/cosine-angle){#fig-03-cosine-angle fig-alt="Four shows drawn as directions from one point. Severance points almost the same way as the query, and Bridgerton is nearly at right angles."}
 
 A worked example with four documents. **The numbers below are illustrative, not measured** — they are the *shape* you should expect from a modern sentence-embedding model (e.g., `sentence-transformers/all-MiniLM-L6-v2`, OpenAI `text-embedding-3-small`). Exact values depend on the model, the corpus, and the prompt template; if you reproduce this exercise locally you will see different absolute numbers but the same *ordering*.
 
@@ -493,6 +443,8 @@ Quantization arrives as two new field-type classes that subclass `DenseVectorFie
 
 This reduces the resident memory footprint roughly 32× at a measured accuracy cost — appropriate for very large vector corpora. It takes the same attributes as `DenseVectorField` **except `similarityFunction`**, because binary quantization uses its own distance computation. For a gentler trade, `solr.ScalarQuantizedDenseVectorField` (SOLR-17780) quantizes to 7 bits (default) or 4 bits per dimension and *does* accept `similarityFunction`.
 
+![What quantization does to one 384-dimension vector.](figures/03-search/vector-quantization){#fig-03-vector-quantization fig-alt="Storage per dimension: a full float uses 32 bits, scalar quantization 7 bits, binary 1 bit."}
+
 The GPU path is a different axis: the cuVS-Lucene pluggable codec is selected by setting `knnAlgorithm="cagra_hnsw"` on the field type (CAGRA is NVIDIA's GPU-built graph index; Solr builds it on the GPU and searches an HNSW view of it). It needs the codec on the classpath and a supported GPU — see §7.6 for the honest maturity assessment before you plan around it.
 
 ### `{!vectorSimilarity}` — "everything closer than X", not "the nearest K"
@@ -504,6 +456,8 @@ q={!vectorSimilarity f=embedding minReturn=0.8}[0.012, -0.183, ..., 0.044]
 ```
 
 It returns every document at or above the `minReturn` threshold — zero documents if nothing qualifies. (An optional `minTraverse`, default `-Infinity`, separately bounds how far the graph walk will wander; it takes the same `preFilter` / `includeTags` / `excludeTags` params as `{!knn}`.) Reach for it when a weak match is worse than no match: "more like this" rails that should stay empty rather than show junk, de-duplication, and near-duplicate detection. Reach for `{!knn}` when the UI has N slots to fill regardless.
+
+![The same four shows under both parsers. One fills a quota, and the other applies a standard.](figures/03-search/knn-vs-threshold){#fig-03-knn-vs-threshold fig-alt="knn always returns the nearest three shows, however far away. vectorSimilarity returns every show above the threshold, which may be none."}
 
 ### Text-to-vector inside Solr: the `language-models` module (Solr 9.8+)
 
@@ -613,18 +567,7 @@ Two retrievers return ranked lists. For each document, sum `1/(k + rank_in_that_
         rank_i(d) = rank of doc d in retriever i (or ∞ if not present)
 ```
 
-```{mermaid}
-%%| label: fig-03-rrf-fusion
-%%| fig-cap: "Reciprocal Rank Fusion combines a BM25 ranked list with a KNN vector ranked list by summing 1/(k+rank), making the score-scale mismatch irrelevant."
-flowchart LR
-    Q[User query] --> BM25[BM25 retriever]
-    Q --> EMB[Embed → KNN retriever]
-    BM25 --> RL1["ranked list 1<br/>doc5, doc1, doc7, doc3, doc2"]
-    EMB --> RL2["ranked list 2<br/>doc8, doc5, doc2, doc1, doc9"]
-    RL1 --> RRF{"RRF<br/>Σ 1/k+rank"}
-    RL2 --> RRF
-    RRF --> OUT["fused top-K"]
-```
+![Reciprocal Rank Fusion on the worked example below. Each bar is `1/(60 + rank)` from one list.](figures/03-search/rrf-fusion){#fig-03-rrf-fusion fig-alt="RRF worked example: Mindhunter ranks first and second, so its two reciprocal ranks add up to the highest fused score. Severance appears in only one list and comes fifth."}
 
 Suppose, for the query `"dark sci-fi thriller about memory and identity"` (continuing the example from §3.6's cosine table), the two retrievers return:
 
@@ -729,6 +672,8 @@ q=star wars
 &fl=id,title,rating,franchise_id
 ```
 
+![Collapse keeps the best-rated show in each franchise, and expand returns the ones it hid.](figures/03-search/collapse-expand){#fig-03-collapse-expand fig-alt="Four matching shows collapse to one per franchise, keeping the highest rated. Expand brings the hidden sibling back alongside."}
+
 > **Gotcha — `nullPolicy`.** The default (`nullPolicy=ignore`) drops every document that has *no* value in the collapse field from the results entirely, and `nullPolicy=collapse` merges all of them into a single group — both surprising when only some documents carry `franchise_id`. For a sparsely-populated collapse field like this one, `nullPolicy=expand` (each null document is its own group) is almost always what you want.
 
 From SolrJ:
@@ -814,6 +759,8 @@ Solr offers two distinct mechanisms for autocomplete, and they answer different 
 | Actual shows the user can click to *open* (a specific title, a specific actor) | **EdgeNGram instant search** | A regular query over a field indexed with prefix n-grams |
 
 : How to choose between SuggestComponent and EdgeNGram instant search based on what the autocomplete dropdown actually shows the user. {#tbl-03-autocomplete-choice}
+
+![One dropdown, two mechanisms. The top half suggests searches, and the bottom half finds shows.](figures/03-search/autocomplete-choice){#fig-03-autocomplete-choice fig-alt="A search box dropdown with two parts: suggested query phrases from the SuggestComponent, and matching shows from an edge n-gram field."}
 
 For admin tooling that needs raw field values with a prefix lookup and no separate index — e.g., "list all genres starting with `sci`" — the older [`TermsComponent`](https://solr.apache.org/guide/solr/latest/query-guide/terms-component.html) is still the right answer. Don't use it for user-facing autocomplete: SuggestComponent is faster, ranks by weight, and supports infix matching.
 
@@ -963,6 +910,188 @@ The Solr reference covers `EdgeNGramFilterFactory` parameters in the [Tokenizers
 
 A mature autocomplete UX runs **both**: SuggestComponent on `/suggest` returns a few popular query phrases at the top of the dropdown, and an instant-search query against `shows_instant` returns three or four matching shows below (with poster thumbnails, etc.). The two requests fire in parallel from the client; whichever returns first renders first. The popular-queries dictionary feeding SuggestComponent is built from the signals pipeline in Chapter 5 — that's how suggestions stay aligned with what users actually search for.
 
+## 3.12 Partial and exact matches in one query
+
+A search box has to do two things that pull against each other. Typing `stran` should already find *Stranger Things* (partial), and typing `Stranger` should put the show called *Stranger* first (exact). No single field does both. A stemmed field has thrown away the difference between `stranger` and `strangers`, a `string` field matches nothing until the whole title is typed, and a prefix field treats *Stranger* and *Strangerland* as equally good.
+
+The answer is to index the same title several ways, from strictest to loosest, and search all the copies at once. The loose copies make sure nothing is missed, and the strict copies decide the order.
+
+![*The Strangers* indexed four ways. Every row is a separate field filled from the same title.](figures/03-search/partial-exact-fields){#fig-03-partial-exact-fields fig-alt="The title The Strangers is indexed four ways, from the whole title as one term down to every prefix of every word."}
+
+**The schema.** The stemmed `title` field from §2.3 stays as it is. Three `copyField` destinations sit beside it:
+
+```xml
+<!-- The whole title as one term. KeywordTokenizer keeps the input in one piece. -->
+<fieldType name="text_exact" class="solr.TextField" positionIncrementGap="100">
+  <analyzer>
+    <tokenizer name="keyword"/>
+    <filter name="lowercase"/>
+    <filter name="trim"/>
+  </analyzer>
+</fieldType>
+
+<!-- Each word as typed: no stemming, no stop words. -->
+<fieldType name="text_words" class="solr.TextField" positionIncrementGap="100">
+  <analyzer>
+    <tokenizer name="standard"/>
+    <filter name="lowercase"/>
+  </analyzer>
+</fieldType>
+
+<!-- Every prefix of every word, at index time only (§3.11.2). -->
+<fieldType name="text_prefix" class="solr.TextField" positionIncrementGap="100">
+  <analyzer type="index">
+    <tokenizer name="standard"/>
+    <filter name="lowercase"/>
+    <filter name="edgeNGram" minGramSize="2" maxGramSize="15" preserveOriginal="true"/>
+  </analyzer>
+  <analyzer type="query">
+    <tokenizer name="standard"/>
+    <filter name="lowercase"/>
+  </analyzer>
+</fieldType>
+
+<field name="title_exact"  type="text_exact"  indexed="true" stored="false"/>
+<field name="title_words"  type="text_words"  indexed="true" stored="false"/>
+<field name="title_prefix" type="text_prefix" indexed="true" stored="false"/>
+
+<copyField source="title" dest="title_exact"/>
+<copyField source="title" dest="title_words"/>
+<copyField source="title" dest="title_prefix"/>
+```
+
+`preserveOriginal="true"` matters for words longer than `maxGramSize`. Without it, a 16-letter word is indexed only up to its fifteenth letter, and typing the complete word finds nothing.
+
+**The query.** One eDisMax request covers every copy:
+
+```text
+defType=edismax
+&q=stranger
+&qf=title_words^10 title^3 title_prefix
+&mm=100%
+&tie=0
+&bq=({!field f=title_exact v=$q})^=1000
+```
+
+Two parts do the work:
+
+- **`qf` with falling boosts.** For each word, eDisMax keeps the best-scoring field (`tie=0`). A whole-word match is boosted most, a stem match less, and a prefix match least.
+- **`bq` for the exact title.** `title_exact` can't go in `qf`, because eDisMax scores word by word and this field holds whole titles. `{!field}` passes the complete input through the field's analyzer as one value, and `^=1000` gives a match a *constant* score, so no BM25 accident can outrank it.
+
+From SolrJ:
+
+```java
+SolrQuery q = new SolrQuery(userInput);
+q.set("defType", "edismax");
+q.set("qf", "title_words^10 title^3 title_prefix");
+q.set("mm", "100%");
+q.set("tie", "0");
+q.set("bq", "({!field f=title_exact v=$q})^=1000");   // whole title = whole input
+q.setFields("id", "title", "score");
+```
+
+For the input `stranger`, four titles match, each through a different field:
+
+![Results for `stranger`. The strictest field that matches decides how high a title goes.](figures/03-search/partial-exact-ranking){#fig-03-partial-exact-ranking fig-alt="For the input stranger, Stranger ranks first as an exact title, then Stranger Things, The Strangers and Strangerland, each matched by a looser field. Scores are from Solr 10.0.0."}
+
+The same query handles input the stemmed field can't. A title such as *It* consists entirely of a stop word, so `text_en` indexes nothing for it, but `title_words` finds it. `cro` finds *The Crown* through `title_prefix`, and `stranger thi` finds *Stranger Things*.
+
+**When only an exact match will do**, such as a duplicate check or a lookup from another system, skip eDisMax and ask the strict field alone. Pass the input as a separate parameter so that nothing in it is parsed as query syntax:
+
+```text
+q={!field f=title_exact v=$title_input}&title_input=STRANGER
+```
+
+This matches *Stranger* and nothing else: letter case is ignored, and partial input returns no results.
+
+| The user needs | Field to add | What it costs |
+|---|---|---|
+| Whole title, any letter case | `text_exact` (keyword tokenizer) | One term per document |
+| Whole words, unstemmed | `text_words` | About the size of the stemmed field |
+| Start of any word | `text_prefix` (edge n-grams) | Several terms per word |
+| Any substring, such as `range` in *stranger* | n-grams (§1.4.5) | The most terms by far, so keep it to short fields |
+
+: Which copy of a field each kind of match needs, and what it adds to the index. Add only the rows your users need. {#tbl-03-partial-exact}
+
+> **Production tip: treat the boosts as a starting point.** `10`, `3` and `1` order these titles correctly, but BM25 scores also depend on word rarity and title length, so a looser field can occasionally win. Check the order against a judgment list (§5.1). If one tier must always beat another, give it a constant score with `^=`, as the exact tier does here.
+
+The companion code runs this end to end: `PartialExactSearch` builds the fields and queries, and `PartialExactIntegrationTest` asserts the order shown above against a real Solr.
+
+## 3.13 Why some queries are expensive
+
+Two queries can return exactly the same shows and differ ninefold in cost. This is a million-title index searched for `stranger`, then for `*ranger`:
+
+| Query | Shows matched | Time |
+|---|---|---|
+| `title:stranger` | 207,965 | 7.8 ms |
+| `title:*ranger` | 207,965 | 72.1 ms |
+
+: The same 207,965 documents, reached two ways. The difference is spent before the first document is read. {#tbl-03-same-result-cost}
+
+The number of results can't explain that, so the cost must come from somewhere else. There are five places a query can spend time.
+
+![The five places a query spends time, with one example that inflates each.](figures/03-search/query-cost-stages){#fig-03-query-cost-stages fig-alt="A query can spend time in five places: walking terms, reading postings, doing work per match, keeping rows in order, and repeating it all on every shard."}
+
+### Stage 1, terms: the leading wildcard
+
+The term dictionary is sorted, and it is stored in blocks that share a prefix. Given `stranger`, Lucene uses the first letters to go straight to one block. Given `*ranger`, it has no first letters, so every block could hold a match and every term must be tested.
+
+![Why the first letters matter. They are what lets Lucene ignore the rest of the dictionary.](figures/03-search/leading-wildcard-why){#fig-03-leading-wildcard-why fig-alt="A term lookup narrows a sorted dictionary by its first letters. A leading wildcard has no first letter, so every block must be opened."}
+
+Three measurements show that this scan is the whole story:
+
+![Six queries on the same index. The slow ones walk many terms, whether or not they match many shows.](figures/03-search/query-cost-measured){#fig-03-query-cost-measured fig-alt="Measured times: exact term 7.8 milliseconds, prefix 6.9, reversed field 6.3, single-letter prefix 56.5, leading wildcard 72.1, and a leading wildcard that matches nothing 56.5."}
+
+- **`*qqq` matches nothing and still takes 56.5 ms.** You pay for the terms you test, not the documents you find.
+- **Cost follows vocabulary.** With a quarter of the documents, the field held 0.72 million distinct terms instead of 2.63 million, and `*ranger` took 24.1 ms instead of 72.1 ms. A field full of IDs, URLs or typos has a huge vocabulary, which is why wildcards hurt there most.
+- **Reversing the terms removes the cost.** On a field with `ReversedWildcardFilterFactory` (§1.4.5), the same `*ranger` becomes a prefix and takes 6.3 ms.
+
+A very short prefix has the same problem in a milder form. `s*` can seek, but it then walks every term beginning with *s* and merges all their posting lists. Fuzzy queries are cheaper than their reputation: Lucene compiles the word into an automaton that skips whole runs of the dictionary, and `thinngs~2` took 7 ms on this index.
+
+**Why 72 ms matters.** It sounds harmless, but it is 72 ms of one CPU core. One core can finish about 14 of these per second, against more than a hundred plain term queries. A few users typing `*` in a search box can starve everyone else.
+
+### Stages 2 to 5: the other expensive shapes
+
+| Query | Where the time goes | What to do instead |
+|---|---|---|
+| `title:*ranger` | 1. Tests every term | Reversed field (§1.4.5), or n-grams for true substring search |
+| `title:s*` | 1 and 2. Long run of terms, then most of the index | Require at least two or three letters |
+| `the OR a OR of ...` | 2. Reads very long posting lists | Raise `mm`, or remove stop words |
+| `"the crown"` on a long text field | 3. Decodes positions for every candidate | Index word pairs (shingles) if such phrases are common |
+| `{!frange}`, `geodist()`, a heavy `boost` | 3. Runs a function for every match | Post-filter with `cache=false cost=200` (§3.1) |
+| Facet on a field with millions of values | 3. Counts into millions of buckets | Facet on a coarser field, or filter to fewer documents first |
+| `start=100000` | 4. Keeps 100,010 rows in order, on every shard | `cursorMark` (§3.1) |
+| `rows=1000` with large stored fields | 5. Decompresses and ships 1,000 documents | Ask for fewer rows and a shorter `fl` |
+| Any query on 16 small shards | 5. Repeats the work 16 times and waits for the slowest | Fewer, larger shards (§4.10) |
+| `fq` containing a bare `NOW` | All of them, again, on every request | Round it: `NOW/DAY` (§3.1) |
+
+: Expensive query shapes, the stage where each one spends its time, and the usual fix. Stage numbers refer to @fig-03-query-cost-stages. {#tbl-03-expensive-queries}
+
+### Finding the cause
+
+Work through the stages in order, using one slow request:
+
+1. **Is it slow only the first time?** Then a cache is hiding it. Add `{!cache=false}` to measure the true cost.
+2. **Which component is slow?** `debug=timing` (§3.10) separates query, facet and highlight time. If it is not `query`, the terms and postings are not to blame.
+3. **How many terms does it expand to?** `debug=query` shows the parsed query. Look for a wildcard with few letters in front of it.
+4. **How many documents match?** A high `numFound` points at stages 2 and 3. A low one on a slow query points at stage 1.
+5. **Is one shard slower than the rest?** Send the request to each shard with `distrib=false` and compare `QTime`.
+
+### Guardrails
+
+Solr allows leading wildcards by default, so the protection has to come from you:
+
+```xml
+<!-- solrconfig.xml, inside <query>: reject prefixes shorter than 2 characters -->
+<minPrefixQueryTermLength>2</minPrefixQueryTermLength>
+```
+
+With this set, `title:s*` fails at once with a clear error instead of occupying a core. It governs *prefix* queries only, so it does not stop `*ranger`. For that, strip a leading `*` or `?` in your application before the query reaches Solr, or send it to the reversed field. Cap `rows` and `start` in the same place.
+
+> **Production tip: `timeAllowed` is not a safety net for wildcards.** In the test above, `title:*ranger` with `timeAllowed=5` still ran for about 70 ms, then returned `partialResults: true` and no documents at all. The full cost was paid and the answer thrown away. Prevent expensive queries rather than relying on the timeout to interrupt them.
+
+**How these numbers were measured.** Solr 10.0.0 on a small two-core machine, with one million synthetic titles in one shard and one segment. Result caching was off. Each time is the median of 21 runs after warm-up and includes about 3 ms of HTTP overhead. Your absolute numbers will differ, but the ratios come from how the index is laid out.
+
 ## Exercises
 
 1. **Build an eDisMax query in three steps.** Start with `q=stranger things`, `defType=edismax`, `qf=title^3 description^1 cast^2`. Run it against the seed catalog. Now add `pf=title^5` and `ps=2`. Run it again with `debug=true` and find the phrase-boost contribution in the parsed query. Finally, add `bq=status:ongoing^5` and `boost=recip(ms(NOW,added_at),3.16e-11,1,1)`. Look at the `[explain]` for the top result and identify which term contributed what fraction of the score.
@@ -970,7 +1099,7 @@ A mature autocomplete UX runs **both**: SuggestComponent on `/suggest` returns a
 3. **Hand-compute RRF.** Given BM25 ranks `[ST-001, BB-001, BM-001, MH-001, SVR-001]` and KNN ranks `[SVR-001, BM-001, ST-001, WED-001, BB-001]`, compute the RRF fused ranking with `k=60`. Which shows win? Which only-in-one-list show made the top 5? Now change `k=10` and recompute — does the ordering change?
 4. **Spot the slow query.** A user complains that `q=title:*ing` (searching for any title ending in "ing") is slow. Without running it, identify (a) which Lucene data structure is being scanned, (b) why this is more expensive than `q=title:stranger`, and (c) what schema change you would make to support this access pattern at scale.
 
-## 3.12 Chapter summary
+## 3.14 Chapter summary
 
 - Default to **eDisMax** for any user-facing search. Master `qf`, `pf`, `mm`, `tie`, `bq`, `boost`.
 - **Put anything unscored in `fq`** so the `filterCache` can reuse it, and keep the filter string byte-identical across requests (round `NOW`!). Mark per-request filters `{!cache=false}`, and give expensive predicates `cost≥100` so they run as post-filters against an already-narrowed candidate set.
@@ -978,6 +1107,8 @@ A mature autocomplete UX runs **both**: SuggestComponent on `/suggest` returns a
 - BM25 is the default similarity (since Solr 6); tune `k1` and `b` only with measured relevance metrics in hand.
 - The JSON Facet API (Solr 5+) is the modern way to compute facets and sub-aggregations.
 - Vector search in Solr 10 is mature: HNSW with scalar/binary quantization and (optional) GPU acceleration via the cuVS codec (`knnAlgorithm="cagra_hnsw"`). Use the `knn` parser for "top K", `vectorSimilarity` for "everything above a threshold"; tune `topK` and `efSearchScaleFactor`.
+- **Index a field several ways to get partial and exact matching together.** Loose copies find everything, strict copies decide the order, and a constant-score boost keeps whole-title matches first (§3.12).
+- **Query cost comes from terms walked, postings read, work per match, rows kept in order and shards visited.** A leading wildcard tests every term, even when it matches nothing (§3.13).
 - **Know your filter placement.** `fq`s pre-filter the graph walk when `{!knn}` is the main query, but **not** when it's an `fq` or boolean clause — control explicitly with `preFilter`/`includeTags`/`excludeTags`, and set `filteredSearchThreshold` (ACORN, new in 10) when filters get selective.
 - Since Solr 9.8, the `language-models` module embeds text *inside* Solr — `knn_text_to_vector` at query time, `TextToVectorUpdateProcessorFactory` at index time — via OpenAI/Cohere/HuggingFace/Mistral. Mind the privacy and ingest-throughput warnings; bulk-load first, vectorise second.
 - For hybrid retrieval **today on 10.0.0**, use the rerank pattern or client-side RRF. Native RRF lands in **Solr 10.1** as the `CombinedQuerySearchHandler` (SOLR-17319, fix versions 10.1 and 9.11).

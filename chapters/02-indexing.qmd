@@ -70,18 +70,7 @@ A **collection** is Solr's user-facing unit of data. It is the thing you create,
 
 The simplest accurate mental model: a collection is a **named, schema-bearing logical index**. "Products" is a collection. "User profiles" is a different collection. They have separate schemas, separate documents, and (almost always) separate query traffic.
 
-```{mermaid}
-%%| label: fig-02-collection-anatomy
-%%| fig-cap: "The collection-shard-replica hierarchy: one logical collection maps to multiple shards, each backed by several replica copies of a Lucene index on disk."
-flowchart LR
-    APP[Your app] -->|index, query, update| COLL[Collection 'shows'<br/>logical index]
-    COLL --> S1[Shard 1<br/>logical slice]
-    COLL --> S2[Shard 2<br/>logical slice]
-    S1 --> R1A[Replica<br/>Lucene index on disk]
-    S1 --> R1B[Replica<br/>Lucene index on disk]
-    S2 --> R2A[Replica<br/>Lucene index on disk]
-    S2 --> R2B[Replica<br/>Lucene index on disk]
-```
+![One collection, two shards, two replicas of each. Documents are divided between shards and copied between replicas.](figures/02-indexing/collection-anatomy){#fig-02-collection-anatomy fig-alt="The app talks to one collection called shows. Inside, documents are split across two shards, and each shard is copied to two replicas."}
 
 ### What a collection is made of
 
@@ -192,19 +181,7 @@ A Solr collection has a **schema** that declares fields (`name`, `type`, propert
 
 > **Production tip.** Start in managed-schema mode with schemaless **disabled**. Define every field deliberately. Schema drift is a real ops headache; making field creation explicit prevents it.
 
-```{mermaid}
-%%| label: fig-02-indexing-pipeline
-%%| fig-cap: "End-to-end indexing pipeline from source data through SolrJ, analysis, and the in-RAM buffer to soft-commit visibility and hard-commit durability on disk."
-flowchart LR
-    A[Source data] --> B[SolrJ client]
-    B --> C[UpdateRequestProcessor chain]
-    C --> D[Schema-driven<br/>field analysis]
-    D --> E[Analyzer chain<br/>tokens]
-    E --> F[In-RAM segment buffer]
-    F -- soft commit --> G[New IndexSearcher<br/>visible to queries]
-    F -- hard commit --> H[Flush segment to disk<br/>roll tlog]
-    H --> I[(.doc / .pos / .tim / .tip / .dvd / .fdt files)]
-```
+![The path of one document. It is not searchable until a soft commit, and not in a synced segment until a hard commit.](figures/02-indexing/indexing-pipeline){#fig-02-indexing-pipeline fig-alt="A document travels from the source system through SolrJ, the update chain and analysis into a memory buffer. A soft commit makes it visible and a hard commit makes the segment durable."}
 
 ### Document granularity
 
@@ -217,6 +194,8 @@ Before you write a single field, decide what *one document* represents. For a sh
 | **Show with nested episodes** | A show document with episode child documents | Both of the above, in a single query | Higher write amplification on updates; the nested-document feature (§2.8) is more expensive than the flat alternatives. |
 
 : Three document-granularity choices for a shows catalog — show, episode, or show-with-nested-episodes — with the query patterns each one serves well and the cost each one imposes. {#tbl-02-doc-granularity}
+
+![The three choices for one season of *Stranger Things*. Each brown box is a separate document or block in the index.](figures/02-indexing/doc-granularity){#fig-02-doc-granularity fig-alt="Three ways to model a show: one document per show, one per episode, or a show document with episode documents nested inside."}
 
 The pull is always toward finer granularity, because each new use case can be answered with a smaller, more specific document. The push back is that finer granularity multiplies your document count, your indexing throughput requirements, and the complexity of any query that has to aggregate back up.
 
@@ -386,7 +365,7 @@ Every example in the rest of this book — every query, every facet, every signa
 
 That's 30 shows across 8 platforms, ~20 distinct genres, English and non-English titles (`Shōgun`, `Squid Game`), running and ended status, and franchise relationships (`TM-001` and `AND-001` share the Star Wars universe as `franchise_id = "STAR-WARS"`, while `LK-001` is Marvel — `franchise_id = "MCU"`; both groupings are useful for the `relatedness()` aggregation in §5.5).
 
-Some examples below will refer to these specific IDs. The two pairs `TO-001` / `FLG-001` (US vs. UK *Office*) and the `MH-001` / `BB-001` near-collisions on prefix `b*` are intentional — they let us demonstrate disambiguation, prefix-query cost, and editorial overrides (§5.6) on realistic data.
+Some examples below will refer to these specific IDs. The two pairs `TO-001` / `FLG-001` (US vs. UK *Office*) and the `BB-001` / `BM-001` titles that share the prefix `b*` (*Breaking Bad*, *Black Mirror*) are intentional — they let us demonstrate disambiguation, prefix-query cost, and editorial overrides (§5.6) on realistic data.
 
 ### Field properties decoded
 
@@ -399,6 +378,8 @@ Some examples below will refer to these specific IDs. The two pairs `TO-001` / `
 | `required=true` | Doc rejected if field is missing | n/a |
 
 : The five schema field properties, what each one enables on a field, and the storage or write cost it adds. {#tbl-02-field-properties}
+
+![Each property switches on a different structure, and so a different ability. Turn on only the ones you will use.](figures/02-indexing/field-properties){#fig-02-field-properties fig-alt="One title field can feed three structures: indexed makes it searchable, stored makes it returnable, and docValues makes it sortable and facetable."}
 
 **Rules of thumb you should internalize**:
 
@@ -415,24 +396,9 @@ A text field type has an **analyzer chain** at index time and (optionally) a dif
 
 `Tokenizer → Filter → Filter → ...`
 
-For our `text_en` above, indexing the title `"Stranger Things Season 4"` flows:
+For our `text_en` above, indexing the title `"The Crown's Strange Things"` flows:
 
-```{mermaid}
-%%| label: fig-02-analyzer-chain
-%%| fig-cap: "The text_en analyzer chain transforming 'Stranger Things Season 4' through tokenization, lower-casing, stop filtering, and Porter stemming."
-flowchart LR
-    A["Stranger Things Season 4"]
-    A --> B[StandardTokenizer]
-    B --> C["Stranger, Things, Season, 4"]
-    C --> D[EnglishPossessiveFilter]
-    D --> E["Stranger, Things, Season, 4"]
-    E --> F[LowerCaseFilter]
-    F --> G["stranger, things, season, 4"]
-    G --> H[StopFilter]
-    H --> I["stranger, things, season, 4"]
-    I --> J[SnowballPorter English]
-    J --> K["stranger, thing, season, 4"]
-```
+![The `text_en` chain applied to a title that gives every filter something to do.](figures/02-indexing/analyzer-chain){#fig-02-analyzer-chain fig-alt="The title The Crown's Strange Things passes through five analysis stages. Each stage changes something, and three terms come out."}
 
 A query for `Strange Things` goes through the same kind of pipeline (plus synonyms at query time) and reduces to `[strang, thing]`. Note: Porter stems `strange → strang` but leaves `stranger → stranger`. They do *not* collapse to the same root, which is one reason exact phrase matches are stronger signals than individual-token AND.
 
@@ -464,6 +430,8 @@ When a search fails to return what you expect, the Analysis tab is the first pla
 
 - **`copyField`** routes a field's content into one or more additional fields *during indexing*. The classic use is a single `text_all` field that aggregates `title`, `description`, `cast`, `creator`, etc. (the schema above does this), so that a default `q=` searches everywhere. Another classic use is shadow `string` fields for sorting/faceting — note how `title` → `title_str` and `cast` → `cast_str` in our schema.
 - **`dynamicField`** matches by suffix/prefix wildcard. `*_s` means "any field whose name ends in `_s` is automatically a string". Useful for multi-tenant or rapidly-evolving data where you don't want to declare every field. Pattern: `network_region_s`, `imdb_id_s`, `last_aired_dt`.
+
+![`copyField` sends one value to several fields, each analyzed for a different job.](figures/02-indexing/copy-field){#fig-02-copy-field fig-alt="One incoming title is copied into three fields: a stemmed field for search, a string field for sorting, and a catch-all field."}
 
 ## 2.6 SolrJ: indexing from Java
 
@@ -719,21 +687,9 @@ Once your index is bootstrapped, almost all write traffic in a production Solr d
 
 Optimistic concurrency (the `_version_` field) is **orthogonal** to all three — you can layer it on any update.
 
-```{mermaid}
-%%| label: fig-02-partial-update-dispatch
-%%| fig-cap: "Decision tree for partial-update dispatch: how Solr chooses between full replacement, in-place docValues rewrite, and a fallback atomic reindex."
-flowchart TD
-    A[Client sends update] --> B{Document includes<br/>modifier maps?<br/>set/add/inc/…}
-    B -- No --> C[Full replacement]
-    C --> D[Reindex whole doc]
-    B -- Yes --> E{All touched fields<br/>meet in-place criteria?<br/>numeric · docValues only ·<br/>single-valued · not indexed ·<br/>not stored}
-    E -- Yes --> F[In-place update<br/>rewrite docValues only]
-    E -- No --> G[Atomic update]
-    G --> H[Fetch existing doc,<br/>apply modifiers,<br/>reindex whole doc]
-    D --> Z[Commit]
-    F --> Z
-    H --> Z
-```
+![How Solr chooses an update path, and the silent fallback that makes a cheap counter expensive.](figures/02-indexing/partial-update-dispatch){#fig-02-partial-update-dispatch fig-alt="How Solr picks an update path: no modifiers means full replacement, eligible docValues-only fields mean in-place, and anything else falls back to an atomic reindex."}
+
+![What each update type sends and what it rewrites, for a ten-field document.](figures/02-indexing/update-cost){#fig-02-update-cost fig-alt="What you send and what Solr rewrites for the three update types. Atomic saves sending, but only in-place saves rewriting."}
 
 > **Production tip — atomic ≠ cheap.** The single most common mistake is thinking atomic updates are partial at the Lucene level. They aren't. If a 50-field document gets an `inc` on one counter, Solr rebuilds and reindexes all 50 fields, runs every analyzer, and replaces the underlying Lucene document. For genuinely hot fields, plan for in-place.
 
@@ -764,26 +720,7 @@ If any required field violates these rules, the entire atomic update fails. Ther
 
 #### How atomic updates actually work
 
-```{mermaid}
-%%| label: fig-02-atomic-update-sequence
-%%| fig-cap: "How an atomic update actually executes on the shard leader: read existing doc, merge modifiers, re-run analyzers, reindex the whole Lucene document, then forward to replicas."
-sequenceDiagram
-    participant App as Client (SolrJ)
-    participant Leader as Shard Leader
-    participant TLog as Transaction Log
-    participant Index as Lucene Index
-    App->>Leader: doc with {id, "field":{"set":"new"}}
-    Leader->>TLog: Look up id (Real-Time Get)
-    TLog-->>Leader: Latest in-flight doc if any
-    Leader->>Index: Otherwise fetch stored fields
-    Index-->>Leader: Existing doc
-    Leader->>Leader: Merge modifiers into full doc
-    Leader->>Leader: Re-run analyzers on every field
-    Leader->>TLog: Append new full doc
-    Leader->>Index: Index new Lucene doc<br/>(old marked deleted)
-    Leader-->>App: 200 OK
-    Leader->>Replicas: Forward merged full doc
-```
+![An atomic update from the inside. The client sends one field, and the leader rebuilds the whole document.](figures/02-indexing/atomic-update-sequence){#fig-02-atomic-update-sequence fig-alt="An atomic update on the shard leader: look up the current document, merge the change, re-analyze every field, write the whole document, then forward it to replicas."}
 
 Three things follow from this:
 
@@ -896,6 +833,8 @@ Optimistic concurrency rides on the `_version_` field, which is automatically wr
 
 A version mismatch returns **HTTP 409**.
 
+![Two writers race. The version check turns a silent overwrite into a 409 that the loser can retry.](figures/02-indexing/optimistic-concurrency){#fig-02-optimistic-concurrency fig-alt="Two writers read version 41. The first write succeeds and moves the document to version 42. The second is rejected with 409, rereads and retries."}
+
 #### Read-modify-write in SolrJ
 
 ```java
@@ -988,6 +927,8 @@ q={!child of="doc_type_s:show"}status:ongoing
 - `{!parent which=<allParents>}<childQuery>` returns **parent** documents whose children match the child query.
 - `{!child of=<allParents>}<parentQuery>` returns the **child** documents of parents matching the parent query.
 
+![Why block joins are fast and why `which` must be structural: Solr finds a parent by walking to the next marked position.](figures/02-indexing/nested-block){#fig-02-nested-block fig-alt="Child episodes are stored directly before their parent show. The which filter marks parent positions, so a matching child leads straight to the next parent."}
+
 **The gotcha that corrupts results — `which`/`of` is a *filter*, not your search.** Both parameters must be a query that matches **every parent document in the index** (and no children) — a structural marker like `doc_type_s:show`, *not* the thing you're searching for. Putting the user's query in `which` is the classic block-join mistake; because the parser uses it to build a bitmask of parent positions, getting it wrong silently mismatches parents to other documents' children or throws cryptic `child query must only match non-parent docs` errors. Keep a dedicated discriminator field (`doc_type_s`) on every parent for exactly this purpose.
 
 To return matched parents *with* their children in one response, add the `[child]` document transformer to `fl`:
@@ -1047,6 +988,8 @@ Configure synonyms in the query-time analyzer only:
 </fieldType>
 ```
 
+![The same synonym edit under both designs. Query-time expansion turns a full reindex into a reload.](figures/02-indexing/synonyms-query-time){#fig-02-synonyms-query-time fig-alt="Synonyms applied at index time force a full reindex on every edit. Applied at query time, an edit needs only a reload."}
+
 Synonyms change frequently — new show abbreviations, new colloquial titles, marketing decisions. The cost of reindexing the whole corpus every time someone adds `"got ↔ game of thrones"` or `"the office ↔ office us"` is prohibitive. Query-time expansion lets you edit `synonyms.txt`, reload the collection, and the new mappings take effect immediately. The reference guide confirms: *"If separate analysis chains are defined for query and indexing events for a field and you change only the query-time analysis chain, reindexing is not necessary."*
 
 ### 2.9.3 Zero-downtime reindex: the blue/green alias swap
@@ -1059,24 +1002,7 @@ The right pattern in production is to point search and write traffic at a **coll
 4. Validate.
 5. Keep the old collection around for rollback, then delete after a grace period.
 
-```{mermaid}
-%%| label: fig-02-blue-green-reindex
-%%| fig-cap: "Zero-downtime blue/green reindex: build the new collection in parallel, then atomically repoint the alias so the application never changes its target."
-flowchart LR
-    subgraph S1["1. Stable"]
-        A1[alias: shows] --> C1[(shows_v1)]
-        APP1[App] --> A1
-    end
-    subgraph S2["2. Build new in parallel"]
-        A2[alias: shows] --> C2A[(shows_v1)]
-        R2[Reindexer] --> C2B[(shows_v2<br/>new schema)]
-        APP2[App] --> A2
-    end
-    subgraph S3["3. Atomic swap"]
-        A3[alias: shows] --> C3[(shows_v2)]
-        APP3[App] --> A3
-    end
-```
+![Blue/green reindexing. The application always uses the alias, so the switch is one step and so is the rollback.](figures/02-indexing/blue-green-reindex){#fig-02-blue-green-reindex fig-alt="Blue-green reindex in three steps: the alias serves v1, v2 is built alongside, then the alias is moved to v2 in one step while v1 is kept for rollback."}
 
 Application code never changes — it uses the alias `shows` for reads, writes, atomic updates, everything.
 
@@ -1233,20 +1159,7 @@ long total = client.query(coll, new SolrQuery("*:*").setRows(0))
 
 ### 2.9.6 The decision tree
 
-```{mermaid}
-%%| label: fig-02-reindex-decision-tree
-%%| fig-cap: "Decision tree for whether a schema or config change requires a full reindex, and which reindex strategy to reach for when it does."
-flowchart TD
-    Q1[Schema/config change?]
-    Q1 -- Query-time only<br/>synonyms, query parser, handler --> NO[No reindex.<br/>Push config + RELOAD]
-    Q1 -- Index-time --> Q2{Affects storage<br/>of existing docs?}
-    Q2 -- No<br/>new field nothing references --> MAYBE[Not strictly required.<br/>Existing docs simply lack the value]
-    Q2 -- Yes --> Q3{System-of-record available<br/>and idempotent?}
-    Q3 -- Yes --> SOR[Custom reindexer from SOR<br/>+ alias swap. PREFERRED]
-    Q3 -- No, only Solr has the data --> Q4{All fields stored or<br/>recoverable from docValues?}
-    Q4 -- Yes --> REINDEX[REINDEXCOLLECTION<br/>or cursorMark indexer<br/>+ alias swap]
-    Q4 -- No --> WARN[Bootstrap the SOR first.<br/>Reindexing from Solr will be lossy]
-```
+![Does this change need a reindex, and which kind? Work down until you reach a yes.](figures/02-indexing/reindex-decision-tree){#fig-02-reindex-decision-tree fig-alt="Decision ladder for schema changes: query-time changes need a reload, unused new fields need nothing, and otherwise reindex from the system of record if you can."}
 
 The operational habits that keep you out of trouble:
 
@@ -1280,6 +1193,8 @@ Configured in `solrconfig.xml`:
   </updateLog>
 </updateHandler>
 ```
+
+![The configuration above over one minute. Soft commits control visibility, and the hard commit controls durability.](figures/02-indexing/commit-timeline){#fig-02-commit-timeline fig-alt="Over one minute, soft commits every five seconds make new documents visible, and one hard commit at sixty seconds makes them durable and rolls the log."}
 
 The canonical pattern: **hard-commit on a long interval with `openSearcher=false`, soft-commit on a short interval.** The hard commit makes data durable; the soft commit makes it visible. They are decoupled.
 

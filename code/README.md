@@ -33,6 +33,7 @@ The integration tests pull the Docker Official Image `solr:10.0.0` on first run.
 | `solrbook.search.Rrf` | §3.6 | Client-side Reciprocal Rank Fusion (until native RRF in Solr 10.1) |
 | `solrbook.search.TextToVector` | §3.6 | The `language-models` module lifecycle: parser/URP registration, model store upload, `knn_text_to_vector` queries |
 | `solrbook.search.CollapseSearch` | §3.9 | Collapse + Expand, one row per franchise |
+| `solrbook.search.PartialExactSearch` | §3.12 | Partial and exact matching in one query: four copies of a title, strictest first |
 | `solrbook.relevance.Ndcg` | §5.1 | NDCG@k exactly as derived in the book |
 | `solrbook.relevance.SignalsWeights` | §5.2 | Signals aggregation pass 2: log-dampened, per-query-normalized weights |
 | `solrbook.relevance.SignalBoosts` | §5.3 | Query-time signals boosting as an eDisMax multiplicative `boost` |

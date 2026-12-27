@@ -76,7 +76,9 @@ The index is alphabetical by topic; bold entries point to the section where a co
 - elevate.xml, §5.6
 - Elasticsearch comparison, **Chapter 7**; licensing history, §7.1, §7.2
 - embedded Solr (not supported), §2.7
+- exact match, **§3.12**; `string` field, §1.4.1
 - expand component, §3.9
+- expensive queries, **§3.13**
 
 ### F
 
@@ -135,6 +137,7 @@ The index is alphabetical by topic; bold entries point to the section where a co
 
 - LatestVersionMergePolicyFactory, §2.11
 - leader election (SolrCloud), **§4.6**
+- leading wildcard, **§3.13**; execution, §1.4.5; reversed field, §1.4.5
 - learning to rank (LTR), **§5.4**; `LinearModel`, §5.4; `MultipleAdditiveTreesModel`, §5.4
 - length normalization (BM25 `b`), §1.5, §3.5
 - licensing comparison, **§7.2**
@@ -152,9 +155,9 @@ The index is alphabetical by topic; bold entries point to the section where a co
 - MCP — see *Model Context Protocol*
 - measurement (NDCG, MRR, MAP), **§5.1**
 - merging segments, **§2.11**
-- Mermaid, *Preface — Diagrams*
 - metrics (OpenTelemetry, Prometheus), §4.14
 - migration considerations (Solr ↔ ES/OS), §7.8
+- `minPrefixQueryTermLength`, **§3.13**
 - minimum-should-match (`mm`), §3.2
 - Model Context Protocol (MCP), **Chapter 6**; tool surface, **§6.3**; transport (STDIO vs HTTP), **§6.4**; quick start, **§6.5**; client integration, **§6.6**; ES and OpenSearch comparison, **§7.9**
 - multi-shard collections, §4.3, §3.9 (caveat with Collapse)
@@ -179,6 +182,7 @@ The index is alphabetical by topic; bold entries point to the section where a co
 
 ### P
 
+- partial match, **§3.12**; prefixes, §3.11.2; substrings, §1.4.5
 - partial updates — see *atomic updates*, *in-place updates*
 - placement plugins, **§4.11**; `SimplePlacementFactory` is the default, §4.11
 - post-filter (`cost>=100`), **§3.1**; Collapse as a post-filter, §3.9
@@ -248,7 +252,7 @@ The index is alphabetical by topic; bold entries point to the section where a co
 - term dictionary, **§1.3**; FST term index, §1.3
 - term frequency (TF), §1.5, §3.5
 - Testcontainers, **§2.7**
-- `timeAllowed`, §3.1, §3.11.2
+- `timeAllowed`, §3.1, §3.11.2; limits of, §3.13
 - TF saturation (`k1`), §1.5
 - text analyzer chain, **§2.4**
 - time-routed aliases, *not covered*

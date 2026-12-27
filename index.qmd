@@ -1,6 +1,6 @@
 # Preface {.unnumbered}
 
-This handbook is a current, opinionated, code-first walkthrough of Apache Solr 10 — its internals, indexing pipeline, query layer, distributed runtime (SolrCloud), the Model Context Protocol integration, and the broader search-engine landscape it lives in. Every chapter mixes theory with concrete XML, JSON, and SolrJ Java snippets you can run. Diagrams are written in [Mermaid](https://mermaid.js.org/) and live as text in the source repository.
+This handbook is a current, opinionated, code-first walkthrough of Apache Solr 10 — its internals, indexing pipeline, query layer, distributed runtime (SolrCloud), the Model Context Protocol integration, and the broader search-engine landscape it lives in. Every chapter mixes theory with concrete XML, JSON, and SolrJ Java snippets you can run. Every idea that has a shape is drawn, and the drawings are generated from scripts in the source repository.
 
 The book covers Apache Solr 10.0.0 (released March 2026) and explicitly calls out differences from Solr 9.x where they affect upgrades. Concepts that have been stable for multiple major versions are presented without version drift; concepts that changed recently are tagged with the JIRA ticket and release in which they landed.
 
@@ -24,7 +24,7 @@ Chapters 1–4 build on each other and are best read in order. Chapters 5–7 st
 
 - **[Chapter 1 — Why Solr](chapters/01-why-solr.qmd)** establishes why a B-tree over `VARCHAR` is the wrong tool for full-text search, walks through the inverted index as it actually lives on disk in a Lucene segment, and ends with a decision framework: Solr vs. SQL vs. a vector database vs. PostgreSQL FTS.
 - **[Chapter 2 — Indexing](chapters/02-indexing.qmd)** covers the schema (managed-schema, field types, `copyField`, `dynamicField`, `docValues`, multivalued and dynamic fields), the SolrJ indexing path, partial updates with optimistic concurrency, reindexing strategy, hard vs. soft commits, and segment merging.
-- **[Chapter 3 — Search](chapters/03-search.qmd)** is the query layer: request handlers, queries vs. filters and the caches behind them, post-filters, pagination that survives depth, the Standard / DisMax / eDisMax parsers, field and range facets (JSON Facet API), BM25 in honest detail, vector and hybrid retrieval, suggesters, highlighting, collapse/expand, and how to debug a slow request.
+- **[Chapter 3 — Search](chapters/03-search.qmd)** is the query layer: request handlers, queries vs. filters and the caches behind them, post-filters, pagination that survives depth, the Standard / DisMax / eDisMax parsers, field and range facets (JSON Facet API), BM25 in honest detail, vector and hybrid retrieval, suggesters, highlighting, collapse/expand, how to combine partial and exact matching, why some queries are expensive, and how to debug a slow request.
 - **[Chapter 4 — SolrCloud](chapters/04-solrcloud.qmd)** is the distributed runtime: ZooKeeper, shards, NRT/TLOG/PULL replicas, document routing, leader election, the Collections API, the Apache Solr Operator on Kubernetes, and monitoring.
 - **[Chapter 5 — Relevance Engineering](chapters/05-relevance.qmd)** measures and improves what queries return: judgment lists with Quepid and NDCG, the signals plane, learning-to-rank with the `ltr` module, the `relatedness()` aggregation, and editorial overrides with the Query Elevation Component.
 - **[Chapter 6 — Solr MCP](chapters/06-mcp.qmd)** exposes a Solr collection to an LLM through the Model Context Protocol: server architecture, the four MCP primitives, STDIO vs. HTTP transports, OAuth2 security, observability with the LGTM stack, and how to design tools an LLM can use well.
@@ -54,18 +54,15 @@ The unit tests double as fact-checks — `RrfTest` reproduces the §3.6 worked R
 - **Exercises.** Every chapter except Chapter 6 ends with exercises. Hints — pointers to the right section and the insight each exercise tests, not worked solutions — are gathered in [Appendix B](back-matter/appendix-exercise-hints.qmd).
 - **Figure and table numbering.** Figures and tables are numbered per chapter (`Figure 6.1`, `Table 6.3`) and cross-referenced inline. The PDF, HTML, and EPUB builds all use the same numbering.
 
-## Diagrams
+## Illustrations
 
-[Chapter 1](chapters/01-why-solr.qmd) is illustrated with drawn figures in which each Lucene data structure keeps one colour throughout. In the other chapters, most diagrams are written in [Mermaid](https://mermaid.js.org/) and rendered at build time: they diff cleanly in version control, survive Markdown → PDF / HTML / EPUB conversion without hand re-rendering, and you can copy any of them into <https://mermaid.live/> to edit and adapt for your own designs. The exceptions are a handful of figures in [Chapter 6](chapters/06-mcp.qmd) — the integration model, the architecture, the four primitives, the Skills-vs-MCP comparison, and the transport topologies — which are images adapted from the companion conference talk (credited in the Acknowledgements) and ship as raster files under `chapters/figures/`.
+Every chapter explains its ideas in pictures first and detail second. Three habits make the figures quicker to read:
 
-The diagram style is intentionally consistent:
+- **Colour means structure.** Amber is the term dictionary, blue is postings, green is doc values, brown is documents and stored fields, and purple is vectors. When a later chapter shows a blue box, something is reading a posting list. Dark ink marks your query and its results. Red marks wasted work, a failure or a deletion.
+- **The same shows keep coming back.** *Stranger Things*, *The Crown* and the rest of the seed catalog (§2.3) carry the examples from the first index to the last query.
+- **Numbers are honest.** Worked values such as RRF, NDCG and BM25 are calculated from their formulas. Where a figure uses made-up numbers to show a shape, it says so.
 
-- **Flowcharts** (`flowchart LR` for left-to-right pipelines, `flowchart TB` for top-down state machines) show data flow and dependency direction.
-- **Sequence diagrams** (`sequenceDiagram`) show wire-level interactions across nodes — used for leader election, distributed query flow, and update sequences.
-- **Box labels** describe *what a thing is*; **arrow labels** describe *what crosses the boundary*. If a label describes an action ("commit", "fan out", "watch fires"), it lives on the arrow, not the box.
-- **Bracket conventions:** `[square brackets]` for processes/components, `(rounded)` for data stores, `((double circles))` for terminal/start states. Same as standard UML/flowchart practice.
-
-When a diagram is dense (e.g., the HNSW graph walk in §3.6), it is intentionally so — the alternative would be three smaller diagrams that don't fit on one page. Read it slowly.
+The figures are drawn by short Python scripts in the repository's `figures/` directory, so you can change one and redraw it with `make figures`. The remaining images are screenshots of the Solr admin UI, MCP Inspector and Claude Desktop.
 
 ## A note on the title
 

@@ -19,7 +19,7 @@ The **[Model Context Protocol](https://modelcontextprotocol.io)** (MCP) is an op
 
 Think of it as a USB-C port for AI: one protocol, many capabilities, no per-vendor adapter. The specification, reference clients, and the protocol [Inspector](https://github.com/modelcontextprotocol/inspector) all live at [modelcontextprotocol.io](https://modelcontextprotocol.io).
 
-![The M×N integration problem and MCP's M+N answer: without a shared protocol every client needs a bespoke connector to every system; with MCP each client and each system implements one protocol once.](figures/06-mcp/mcp-why-mcp.png){#fig-06-why-mcp}
+![Why a shared protocol helps. Connectors multiply without one and add up with one.](figures/06-mcp/why-mcp){#fig-06-why-mcp fig-alt="Without a shared protocol, three clients and three systems need nine connectors. With MCP each side implements the protocol once, so six are enough."}
 
 For Solr specifically, the protocol is a near-perfect fit:
 
@@ -60,7 +60,7 @@ The one-line distinction: **a skill teaches the model the playbook; MCP gives it
 
 : How agent skills and MCP differ across what they are, how they load, where they run, how they are invoked, and their trust boundary. {#tbl-06-skills-vs-mcp}
 
-![Skills and MCP are different layers of the agent stack: a skill is the playbook loaded into the model (what to do), while MCP is the hands that execute it against a live system (how to act). The bottom row shows the two working together — a Solr skill driving a solr-mcp tool call against a live cluster.](figures/06-mcp/mcp-skills-vs-mcp.png){#fig-06-skills-vs-mcp}
+![A skill tells the model how to search well, and MCP lets it run the search.](figures/06-mcp/skills-vs-mcp){#fig-06-skills-vs-mcp fig-alt="A skill is a playbook loaded into the model. MCP is the connection that lets the model act on a live Solr. The skill says read the schema first, and MCP carries out the call."}
 
 ## 6.2 The Apache Solr MCP Server: architecture
 
@@ -78,7 +78,7 @@ org.apache.solr.mcp.server
 
 The component graph:
 
-![Solr MCP architecture: an MCP client (Claude Desktop, Claude Code, Cursor, MCP Inspector) talks the protocol to the Spring AI MCP server, which uses SolrJ — the official Java client — to reach an existing Apache Solr cluster.](figures/06-mcp/mcp-architecture.png){#fig-06-mcp-architecture}
+![The Solr MCP server between its clients and an unmodified Solr cluster.](figures/06-mcp/mcp-architecture){#fig-06-mcp-architecture fig-alt="Clients speak MCP to a Spring Boot server built on Spring AI. The server speaks SolrJ to an ordinary Solr cluster and keeps no state of its own."}
 
 Three layers, three responsibilities:
 
@@ -105,7 +105,7 @@ Tools are the only primitive the LLM *invokes*. Resources and prompts can be inv
 
 The same four primitives, organised by *who drives each one* — the model, the application, or the user — and which ones actually reach Solr:
 
-![The four MCP primitives and how Solr MCP uses each: tools (model-controlled actions like search, indexing, and schema changes), resources (application-controlled read-only context such as `solr://{collection}/schema`), prompts (user-controlled templates), and completions (user-triggered typeahead).](figures/06-mcp/mcp-primitives.png){#fig-06-primitives}
+![The four primitives, sorted by who triggers them and whether they reach Solr.](figures/06-mcp/mcp-primitives){#fig-06-primitives fig-alt="The four MCP primitives by who triggers them: the model calls tools, the app reads resources, and the user picks prompts and gets completions."}
 
 > **Snapshot warning.** The primitive counts and tables in this section — 11 tools, 2 resources, 6 prompts, 5 completions — describe the Apache Solr MCP Server **as of May 2026** (the 0.x line current at this book's first edition). The server is young and moving fast; treat every hard number in §6.3 as a snapshot, and `git log` the [server repository](https://github.com/apache/solr-mcp) for what has landed since. The *design* of each primitive — what makes a good tool, resource, prompt, or completion — is the durable content here.
 
@@ -198,26 +198,7 @@ What it does *not* expose: `defType` (parser selection), `qf`/`pf`/`mm`/`bq`/`bo
 
 Putting tools and resources together, here is what actually happens when a user asks a question in plain English — note that the client reads the schema *resource* first, so the model builds the query from real field names instead of guessing:
 
-```{mermaid}
-%%| label: fig-06-search-tool-call
-%%| fig-cap: "An end-to-end search: the client reads the schema resource so the model uses real field names, then calls the search tool; the server validates the arguments, queries Solr through SolrJ, and the model summarises the structured result in natural language."
-sequenceDiagram
-    actor U as User
-    participant L as LLM client
-    participant M as Solr MCP server
-    participant S as Apache Solr
-    U->>L: Top 5 sci-fi shows from the 90s
-    L->>M: read resource solr://shows/schema
-    M->>S: GET schema (SolrJ)
-    S-->>M: field names and types
-    M-->>L: schema (genres, release_year, rating...)
-    L->>M: call search tool (query, filterQueries, facetFields, sortClauses)
-    M->>M: validate args against JSON-Schema
-    M->>S: SolrJ query
-    S-->>M: documents and facet counts
-    M-->>L: structured result (numFound, documents, facets)
-    L-->>U: natural-language summary, citing documents
-```
+![One question from start to finish. Reading the schema first keeps the model from inventing field names.](figures/06-mcp/search-tool-call){#fig-06-search-tool-call fig-alt="The client reads the schema first so the model knows the real field names. Then it calls the search tool, the server checks the arguments and queries Solr, and the model writes the answer."}
 
 ### 6.3.2 Resources — `@McpResource`
 
@@ -338,7 +319,7 @@ That's the entire user-visible API: 11 tools, 2 resources, 6 prompts, 5 completi
 
 The server supports both MCP transports. They are not interchangeable; pick by deployment shape:
 
-![The two MCP transports. STDIO (right) co-locates an LLM client and the server in one process over stdin/stdout — simplest and single-user. HTTP (left) runs one long-lived server that many clients reach over Streamable HTTP.](figures/06-mcp/mcp-transports.png){#fig-06-transports}
+![The two transports. The choice decides whether the server has a network port, and so whether it needs a login.](figures/06-mcp/mcp-transports){#fig-06-transports fig-alt="In STDIO mode the client starts the server as its own child process with no network port. In HTTP mode one server listens for many clients, and needs tokens and TLS."}
 
 | | STDIO | HTTP |
 |---|---|---|
@@ -566,27 +547,7 @@ Modern MCP clients (Claude Desktop via `mcp-remote`, Claude Code, VS Code, Curso
 
 The flow, end to end:
 
-```{mermaid}
-%%| label: fig-06-mcp-oauth2-flow
-%%| fig-cap: "The OAuth2 discovery and JWT-validation flow an MCP client follows to authenticate against the HTTP-mode Solr MCP server through any OIDC provider."
-sequenceDiagram
-    participant Client as MCP Client
-    participant Server as Solr MCP Server
-    participant IdP as OAuth2 Provider
-    Client->>Server: connect to /mcp
-    Server-->>Client: 401 + WWW-Authenticate (protected-resource metadata URL)
-    Client->>Server: GET /.well-known/oauth-protected-resource
-    Server-->>Client: authorization server (IdP) location
-    Client->>IdP: discover /.well-known/oauth-authorization-server
-    IdP-->>Client: authorization endpoint, token endpoint
-    Client->>IdP: open browser for login + consent
-    IdP-->>Client: authorization code (via local callback)
-    Client->>IdP: exchange code for token
-    IdP-->>Client: access token (JWT)
-    Client->>Server: MCP request + Bearer JWT
-    Server->>IdP: validate JWT signature against JWK set (cached)
-    Server-->>Client: MCP response
-```
+![The sign-in flow in HTTP mode. MCP clients do all of this for you after the first 401.](figures/06-mcp/mcp-oauth2-flow){#fig-06-mcp-oauth2-flow fig-alt="The client is refused with 401, learns where to sign in, sends the user to log in, gets a token, and repeats the request with it. The server verifies the token."}
 
 > **Production tip — pin callback URLs in your IdP.** Each MCP client uses a different callback URL on `http://localhost:<port>/oauth/callback`. MCP Inspector uses port 6274; the `mcp-remote` bridge used by Claude Desktop uses 3334; the server's own direct flow uses 8080. Register all three patterns in your OAuth2 application's allowed callback list, or only the client you configured first will work.
 
@@ -605,6 +566,8 @@ If your deployment faces anything beyond a trusted team, **you should add a vali
 - **Pagination bounds.** `start ≥ 0`, `rows ≤ 1000`, `start + rows ≤ 50000`. Deep pagination is a known Solr footgun and an LLM that asks for `rows=1_000_000` should get a polite refusal, not a multi-gigabyte response.
 - **Collection-name format.** Validate against Solr's actual naming rules (alphanumeric + `_`, max length, no path traversal) before issuing any Solr call. Centralising this check means a path-traversal attempt in `get-schema` fails the same way as one in `index-csv-documents`.
 
+![The four checks from the list above, each beside the request it stops.](figures/06-mcp/input-validation){#fig-06-input-validation fig-alt="Signing in proves who is calling, not that the request is safe. Four checks stop parser injection, unknown fields, huge pages and odd collection names."}
+
 Implement these as typed exceptions and Spring AI MCP translates them into structured JSON-RPC errors. The client sees `code: -32602, message: "invalid sort field 'private_field'"` instead of a stack trace, and the LLM can recover gracefully.
 
 ### 6.7.4 CORS, on HTTP mode
@@ -622,25 +585,7 @@ Defaulting to `*` (or omitting CORS entirely) on a service that holds an OAuth2 
 
 In HTTP mode, the server emits OpenTelemetry data — traces, metrics, logs — to any OTLP collector. The reference setup uses the **Grafana LGTM stack**: **L**oki for logs, **G**rafana for the UI, **T**empo for traces, **M**imir for metrics. Everything bundled in one `grafana/otel-lgtm` Docker container, perfect for local development; in production you'd point the same OTLP exporters at your existing observability backend.
 
-```{mermaid}
-%%| label: fig-06-observability
-%%| fig-cap: "Observability in HTTP mode: each tool call emits a span (with a SolrJ child span), structured logs, and metrics via OpenTelemetry, exported over OTLP to the LGTM stack, where Grafana stitches traces, logs, and metrics into one view."
-flowchart LR
-    subgraph Server["Solr MCP server (HTTP mode)"]
-        TOOL["per-tool-call span<br/>+ SolrJ child span<br/>+ logs + metrics"]
-    end
-    TOOL -->|OTLP| LGTM
-    subgraph LGTM["grafana/otel-lgtm"]
-        direction TB
-        LOKI[(Loki — logs)]
-        TEMPO[(Tempo — traces)]
-        MIMIR[(Mimir — metrics)]
-        GRAF[Grafana dashboards]
-        LOKI --> GRAF
-        TEMPO --> GRAF
-        MIMIR --> GRAF
-    end
-```
+![A single tool call seen as a trace, and where each kind of telemetry is stored.](figures/06-mcp/observability){#fig-06-observability fig-alt="One tool call becomes a trace with nested spans. The Solr span takes most of the time, which tells you where to look."}
 
 What gets traced automatically:
 
@@ -671,17 +616,7 @@ In production, drop sampling to `0.05`–`0.1` (5–10%) and point the endpoints
 
 For the Java engineer reading this book, the *how it's built* matters as much as the *how it's used*. Six implementation choices anchor the project; each one is worth understanding because each one would have been wrong if chosen carelessly.
 
-```{mermaid}
-%%| label: fig-06-packaging
-%%| fig-cap: "One Gradle build (§6.9.2), three deployment artifacts: a Spring Boot JAR for the local STDIO loop, a Jib-built JVM image (§6.9.3) for shared HTTP deployments, and an opt-in GraalVM native image (§6.9.4) for sub-second startup."
-flowchart LR
-    G[Gradle build] --> JAR[Spring Boot JAR]
-    G --> IMG[Jib JVM image<br/>multi-arch]
-    G --> NAT[GraalVM native image<br/>opt-in: -Pnative]
-    JAR -->|java -jar, STDIO| DESK[Claude Desktop / dev loop]
-    IMG -->|HTTP, OAuth2| K8S[container / Kubernetes]
-    NAT -->|sub-second startup| EDGE[per-session STDIO / scale-to-zero]
-```
+![One build, three artifacts, each suited to a different place to run.](figures/06-mcp/packaging){#fig-06-packaging fig-alt="One Gradle build makes three artifacts: a jar for local development, a JVM container image for shared servers, and a native image that starts in under a second."}
 
 ### 6.9.1 [Spring AI MCP](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html) for the protocol
 

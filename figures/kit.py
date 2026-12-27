@@ -83,6 +83,9 @@ class Fig:
 
     # -- shapes -------------------------------------------------------------
     def rect(self, x, y, w, h, fill=WHITE, stroke=LINE, rx=6, sw=1.5, dash=None, op=1):
+        for x0, y0, x1, y1, t in self.boxes:
+            if fill != "none" and x0 < x + w and x < x1 and y0 < y + h and y < y1:
+                raise ValueError(f"a box covers the text {t!r}")
         d = f' stroke-dasharray="{dash}"' if dash else ""
         self.raw(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx}" '
                  f'fill="{fill}" stroke="{stroke}" stroke-width="{sw}" opacity="{op}"{d}/>')
@@ -137,6 +140,60 @@ class Fig:
 
     def note(self, x, y, s, size=15, anchor="start", color=MUTED):
         return self.text(x, y, s, size, color=color, anchor=anchor)
+
+    def card(self, x, y, w, h, title=None, lines=(), color=None, size=15, solid=False, dash=None, tsize=16, align="start", lead=20, font="sans"):
+        """Panel with a bold title and short lines; raises if any of it does not fit."""
+        fill = color if solid else (TINT[color] if color else WHITE)
+        self.rect(x, y, w, h, fill, color or LINE, 8, 2 if color else 1.5, dash)
+        ink = WHITE if solid else INK
+        rows = ([(title, tsize, True, "sans")] if title else []) + [(ln, size, False, font) for ln in lines]
+        if (len(rows) - 1) * lead + 22 > h:
+            raise ValueError(f"card {title!r} is too short for {len(rows)} lines")
+        ty = y + h / 2 - (len(rows) - 1) * lead / 2
+        for s, sz, b, fnt in rows:
+            if text_width(s, sz, fnt, b) > w - 14:
+                raise ValueError(f"{s!r} is wider than its card ({w})")
+            self.text(x + w / 2 if align == "middle" else x + 12, ty, s, sz, fnt, b, ink, "middle" if align == "middle" else "start")
+            ty += lead
+
+    def seq(self, actors, msgs, top=30, step=40, hw=70):
+        """Sequence diagram. actors: [(x, label)]; msgs: (from, to, text[, colour[, dash]])
+        with to=None for a note on the actor's own lane."""
+        end = top + 34 + step * len(msgs) + 4
+        for x, label in actors:
+            self.line(x, top + 17, x, end, LINE, 2)
+            self.box(x - hw, top - 17, hw * 2, 34, label, INK, 15, "sans", True, solid=True)
+        for i, m in enumerate(msgs):
+            a, b, t = m[:3]
+            c = m[3] if len(m) > 3 else INK
+            y = top + 34 + step * (i + 1) - 10
+            x1 = actors[a][0]
+            if b is None:
+                w = text_width(t, 15) + 22
+                self.rect(x1 - w / 2, y - 24, w, 28, TINT.get(c, WHITE), c)
+                self.text(x1, y - 10, t, 15, anchor="middle")
+                continue
+            x2 = actors[b][0]
+            w = text_width(t, 15)
+            mid = (x1 + x2) / 2
+            self.rect(mid - w / 2 - 4, y - 23, w + 8, 19, PAPER, "none", 0)
+            self.text(mid, y - 13, t, 15, anchor="middle")
+            d = 1 if x2 > x1 else -1
+            self.arrow(x1 + 2 * d, y + 2, x2 - 2 * d, y + 2, c, 2, dash=m[4] if len(m) > 4 else None)
+        return end
+
+    def ladder(self, qs, final, y0=44, step=86, qw=400):
+        """Decision ladder: qs = [(question, answer lines)], final = (title, line)."""
+        for i, (q, a) in enumerate(qs):
+            y = y0 + i * step
+            self.card(30, y - 27, qw, 54, None, q if isinstance(q, list) else [q], None, 16, align="middle")
+            self.arrow(qw + 34, y, qw + 106, y, OK, 2.5)
+            self.text(qw + 68, y - 14, "yes", 15, bold=True, anchor="middle")
+            self.card(qw + 112, y - 27, 770 - qw - 112, 54, a[0], a[1:], INK, 15, align="middle")
+            self.arrow(30 + qw / 2, y + 29, 30 + qw / 2, y + step - 30, MUTED, 2.5)
+            self.text(46 + qw / 2, y + step / 2, "no", 15, bold=True, color=MUTED)
+        y = y0 + len(qs) * step
+        self.card(30, y - 27, 740, 56, final[0], final[1:], INK, 15, solid=True, tsize=17, align="middle", lead=23)
 
     # -- output -------------------------------------------------------------
     def svg(self):

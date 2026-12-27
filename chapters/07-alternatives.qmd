@@ -10,18 +10,7 @@
 
 ## 7.1 The family tree
 
-```{mermaid}
-%%| label: fig-07-engine-family-tree
-%%| fig-cap: "The Lucene-Solr-Elasticsearch-OpenSearch family tree, including the 2021 Elastic relicense, the OpenSearch fork, and the 2024 AGPL restoration and Linux Foundation transfer."
-flowchart TB
-    L[Apache Lucene<br/>1999 Apache 2.0]
-    L --> S[Apache Solr<br/>2004 CNET to 2007 Apache TLP<br/>Apache 2.0]
-    L --> E[Elasticsearch<br/>2010 Apache 2.0]
-    E -->|Jan 2021<br/>Elastic relicenses to<br/>SSPL + ELv2| EL[Elasticsearch ELv2+SSPL]
-    E -->|Apr 2021<br/>AWS forks last Apache 2.0| O[OpenSearch<br/>Apache 2.0]
-    EL -->|Aug 2024<br/>Elastic adds AGPLv3 option| EAGPL[Elasticsearch AGPLv3+SSPL+ELv2]
-    O -->|Sep 2024<br/>AWS transfers to Linux Foundation| OF[OpenSearch Software Foundation<br/>Linux Foundation, Apache 2.0]
-```
+![The three engines and their licences since 1999.](figures/07-alternatives/engine-family-tree){#fig-07-engine-family-tree fig-alt="Timeline from Lucene in 1999 through Solr and Elasticsearch, the 2021 licence change and OpenSearch fork, to the 2024 AGPL option and Linux Foundation move."}
 
 The key dates:
 
@@ -57,6 +46,8 @@ For an on-prem deployment of search infrastructure with strict OSS licensing req
 | Streaming / SQL | Streaming Expressions, Parallel SQL | ES SQL / OpenSearch SQL plugin |
 
 : Architectural differences between Solr and the OpenSearch/Elasticsearch family across coordination, schema philosophy, query DSL, sharding, replicas, time-series support, vector fields, and SQL. {#tbl-07-architecture-diffs}
+
+![What the engines share and where they differ. The bottom layer is the subject of Chapter 1.](figures/07-alternatives/same-engine){#fig-07-same-engine fig-alt="Solr, OpenSearch and Elasticsearch share Lucene underneath. They differ above it, in coordination, query language and tooling."}
 
 ## 7.4 API differences
 
@@ -140,6 +131,8 @@ Independent and vendor benchmarks both exist and contradict each other depending
 
 : A decision matrix for picking between Solr, OpenSearch, and Elasticsearch based on the priority that dominates the deployment. {#tbl-07-when-to-pick}
 
+![The table above as a sequence of questions.](figures/07-alternatives/engine-choice){#fig-07-engine-choice fig-alt="A decision ladder: stay on a working engine, choose OpenSearch or Elasticsearch for logs, use a managed service if you don't want to run it, and otherwise choose Solr or OpenSearch."}
+
 ## 7.8 Migration considerations
 
 Solr ↔ OpenSearch/Elasticsearch migrations are non-trivial because:
@@ -171,6 +164,8 @@ Chapter 6 covered the Apache Solr MCP Server — a Spring Boot facade that expos
 | **Maturity (May 2026)** | 1.0.0-SNAPSHOT; no GA release yet | **Deprecated** — critical security fixes only; superseded by the Agent Builder MCP server built into Elastic 9.2+/Serverless | 0.9.x; integrated with the OpenSearch Dashboards "Assistant" |
 
 : Side-by-side comparison of the Apache Solr, Elastic, and OpenSearch MCP servers across implementation language, license, transport, authentication, tool surface, distinctive features, and maturity. {#tbl-07-mcp-servers}
+
+![The three MCP servers at a glance.](figures/07-alternatives/mcp-servers-compared){#fig-07-mcp-servers-compared fig-alt="All three engines have an MCP server. Solr's and OpenSearch's stand alone under Apache 2.0, while Elastic now steers users to one built into its own product."}
 
 All three follow the same pattern from §6.2: a thin facade that exposes the engine's REST API as MCP tools, with the LLM client doing the natural-language → tool-call translation.
 

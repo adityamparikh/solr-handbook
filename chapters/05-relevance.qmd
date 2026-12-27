@@ -12,27 +12,13 @@
 >
 > **Companion code:** the NDCG@k implementation (unit-tested against hand-computed values), the signals weight normalization, and the signals-boost expression builder live in [`code/src/main/java/solrbook/relevance/`](https://github.com/adityamparikh/solr-handbook/tree/main/code); the `relatedness()` query runs as an integration test in `solrbook.search.FacetSearch`.
 
-```{mermaid}
-%%| label: fig-05-relevance-loop
-%%| fig-cap: "The end-to-end relevance loop: retrieve, rerank, log signals, aggregate, boost, judge, and feed model training back into the LTR reranker."
-flowchart LR
-    Q[User query] --> R["BM25 / hybrid retrieve<br/>top 500"]
-    R --> LTR["LTR rerank<br/>{!ltr model=...}<br/>top 50"]
-    LTR --> UI[SERP]
-    UI -->|click, purchase| LOG[(signals<br/>collection)]
-    LOG --> AGG["Aggregation job<br/>Streaming Expression"]
-    AGG --> SIG[(signals_aggr<br/>collection)]
-    SIG --> BOOST[Query-time<br/>signals boost]
-    BOOST -.-> R
-    LOG --> JL[(Judgment list)]
-    JL --> EVAL["NDCG@10 in CI<br/>+ Quepid"]
-    EVAL --> TRAIN[Train LTR model]
-    TRAIN --> LTR
-```
+![The relevance loop. The top row runs on every search, and everything below it runs in the background.](figures/05-relevance/relevance-loop){#fig-05-relevance-loop fig-alt="The relevance loop: a query is retrieved, reranked and shown. Clicks are logged and aggregated. The totals boost the next retrieval, and judgments train and check the reranker."}
 
 ## 5.1 Measuring relevance: judgment lists, NDCG, and Quepid
 
 A *judgment list* is a CSV of `(query, doc_id, grade)` rows — typically grades `0..3` — that defines "good" for your domain. With judgments you can compute offline metrics: **NDCG@k** (graded relevance, position-discounted, normalized to 1.0; the industry default), **MRR** (reciprocal rank of the first relevant result; use when there is one right answer), and **MAP** (mean of average precisions across queries; binary relevance, rewards finding *all* relevant docs early). **Quepid** is the open-source workbench from OpenSource Connections (Apache 2.0, [github.com/o19s/quepid](https://github.com/o19s/quepid)) that holds your judgment book, runs queries against any Solr/OpenSearch/Elasticsearch endpoint, and shows the metric delta as you tune.
+
+![NDCG worked out for one query. The red gains fall short because good shows sit too low.](figures/05-relevance/ndcg){#fig-05-ndcg fig-alt="NDCG compares your order of results with the ideal order. Higher places count more, so putting a poor result first costs the most."}
 
 Without numbers, every relevance argument becomes a HiPPO argument — Highest-Paid Person's Opinion. A 150-query judgment list with grades from two domain raters is enough to detect a 2–3 point NDCG@10 regression *before* it hits production. This is the only honest gate for shipping a schema change, a new analyzer, or an LTR model.
 
@@ -95,6 +81,8 @@ public final class NdcgEvaluator {
 A *signal* is any logged user event tied to a document — `query`, `click`, `add_to_cart`, `purchase`, `dwell_ms`. By convention (Lucidworks Fusion, *AI-Powered Search* Chapter 8, and most production Solr deployments) signals live in a sibling collection named `<primary>_signals`, and *aggregated* signals — one row per `(query, doc, action)` with a count and a weight — live in `<primary>_signals_aggr`. Aggregation is a periodic job, not a real-time process: typically a Streaming Expression that runs every 15 minutes to an hour.
 
 Raw clicks are too sparse and too noisy to query at search time. The aggregation collection is the materialized view that the *signals boosting* (§5.3) and *LTR feature logging* (§5.4) stages both depend on. Without §5.2, §5.3 and §5.4 cannot happen.
+
+![From raw clicks to a weight between 0 and 1 for each query and show.](figures/05-relevance/signals-rollup){#fig-05-signals-rollup fig-alt="Raw clicks are grouped by query and show, counted, then scaled so the most-clicked show for each query gets weight one."}
 
 ### Schema for the `_signals` collection
 
@@ -246,6 +234,8 @@ q.set("boost", boostExpr);                      // multiplicative
 QueryResponse rsp = solr.query("shows", q);
 ```
 
+![The effect of the `boost` built above. Clicks reorder the results, and shows without clicks keep their score.](figures/05-relevance/signals-boost){#fig-05-signals-boost fig-alt="Text scores alone put Black Mirror first. Multiplying each score by one plus its click weight moves Stranger Things to the top and leaves unclicked shows unchanged."}
+
 This pattern scales because: (a) the `_signals_aggr` lookup is cheap and cacheable; (b) `boost` is evaluated only against the documents BM25 already matched; (c) you can A/B test new boost expressions without redeploying Solr.
 
 ### Query-time boost via `{!join}` (smaller collections only)
@@ -284,6 +274,8 @@ The `ltr` module ships with Solr; enable it with `-Dsolr.modules=ltr` (or `SOLR_
 - The `{!ltr}` rerank parser, invoked via the `rq=` query parameter.
 
 BM25 is one signal. LTR lets you combine 30+ signals — text similarity, recency, IMDb rating, popularity from §5.2, "watched-something-similar" personalization vectors — into a single learned scoring function. The rerank pattern means you pay the LTR cost on only the top ~100–500 docs per query (typically 5–20 ms), not on the full corpus.
+
+![Reranking as a funnel. The numbers in the middle are the weights from the example model below.](figures/05-relevance/ltr-rerank){#fig-05-ltr-rerank fig-alt="BM25 picks 200 candidates cheaply. The model scores only those using five features and their weights, and the best 20 are shown."}
 
 ### Enabling LTR in `solrconfig.xml`
 
@@ -445,6 +437,8 @@ A second, differently-shaped query — "which actors are most *characteristic* o
 
 The distinction between "most frequent" and "most characteristic" is the whole point, and it is why you sort on `r` rather than on `count`. A prolific actor who appears across every genre has a high `count` in the foreground set but a *low* relatedness, because they are just as common in the background. An actor who appears in three Netflix sci-fi shows and nothing else has a modest count and a high relatedness. Sorting by `count` gives you a popularity list; sorting by `r` gives you a signature.
 
+![Frequent against characteristic. `relatedness()` rewards the gap between the two bars.](figures/05-relevance/relatedness){#fig-05-relatedness fig-alt="Drama is the most frequent genre in the group but just as frequent everywhere. Supernatural is rarer in the group yet almost absent elsewhere, so it is the more characteristic genre."}
+
 Note what this query is and isn't: the foreground and background are sets of **documents**, so it mines relationships that are present in your catalog's own fields. It says nothing about *viewers* — behavioural co-occurrence lives in the signals collection from §5.2, and you'd point `fg`/`bg` at *that* collection to mine it.
 
 From SolrJ via `JsonQueryRequest`:
@@ -509,6 +503,8 @@ Every commercial streaming service eventually needs the "when the user types `st
   </query>
 </elevate>
 ```
+
+![The rule for `the office` in effect: pinned shows first, scored results after.](figures/05-relevance/query-elevation){#fig-05-query-elevation fig-alt="For the query the office, an editor's rule pins the US version first and the UK version second, above whatever the scores say."}
 
 ### Runtime override and UI badging
 

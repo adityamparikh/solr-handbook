@@ -126,11 +126,14 @@ format:
     mermaid-format: pdf
     include-in-header:
       text: |
-        % Load TeX Gyre fonts via their LaTeX packages — works in xelatex
-        % without depending on Core Text / fontconfig font discovery.
-        \usepackage{tgpagella}      % main: Palatino-like
-        \usepackage{tgheros}        % sans: Helvetica-like
-        \usepackage{tgcursor}       % mono: Courier-like
+        % Load TeX Gyre by file name through fontspec. The tgpagella / tgheros /
+        % tgcursor packages only define 8-bit encodings, so under xelatex they
+        % silently fall back to Latin Modern Regular: no bold, italic or mono.
+        \setmainfont{texgyrepagella}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+        \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+        % DejaVu Sans Mono for code: it has the box-drawing, arrow and maths
+        % characters that listings and formulas use, which TeX Gyre Cursor lacks.
+        \setmonofont{DejaVuSansMono}[Extension=.ttf, UprightFont=*, BoldFont=*-Bold, ItalicFont=*-Oblique, BoldItalicFont=*-BoldOblique, Scale=0.8]
         \renewcommand{\familydefault}{\rmdefault}
         \usepackage{microtype}      % subtle typography improvements
         \usepackage{fvextra}        % better verbatim/code blocks
