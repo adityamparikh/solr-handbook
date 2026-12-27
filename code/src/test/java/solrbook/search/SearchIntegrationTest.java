@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.client.solrj.request.SolrQuery;
 import org.apache.solr.client.solrj.response.QueryResponse;
@@ -15,6 +17,7 @@ import org.apache.solr.client.solrj.response.json.BucketBasedJsonFacet;
 import org.apache.solr.client.solrj.response.json.BucketJsonFacet;
 import org.apache.solr.client.solrj.response.json.NestableJsonFacet;
 import org.apache.solr.common.SolrDocumentList;
+import org.apache.solr.common.SolrInputDocument;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -71,6 +74,66 @@ class SearchIntegrationTest {
             .mapToLong(BucketJsonFacet::getCount)
             .sum();
     assertTrue(counted > 0 && counted <= found, "crime: " + counted);
+  }
+
+  @Test
+  void tickedPlatformsDoNotHideTheOthers() throws Exception {
+    QueryResponse resp =
+        FacetSearch.withPlatformsTicked("Netflix", "Hulu").process(solr, SolrTestHarness.SHOWS);
+    long expected =
+        SeedCatalog.shows().stream()
+            .filter(s -> s.platforms().contains("Netflix") || s.platforms().contains("Hulu"))
+            .count();
+    assertEquals(expected, resp.getResults().getNumFound());
+
+    NestableJsonFacet facets = resp.getJsonFacetingResponse();
+    Map<String, Long> all =
+        SeedCatalog.shows().stream()
+            .flatMap(s -> s.platforms().stream())
+            .collect(Collectors.groupingBy(p -> p, Collectors.counting()));
+    for (BucketJsonFacet bucket : facets.getBucketBasedFacets("platforms").getBuckets()) {
+      assertEquals(all.get(bucket.getVal()), bucket.getCount(), bucket.getVal().toString());
+    }
+    assertEquals(
+        Math.min(10, all.size()), facets.getBucketBasedFacets("platforms").getBuckets().size());
+
+    // The other facets do follow the filter.
+    long dramas =
+        SeedCatalog.shows().stream()
+            .filter(s -> s.platforms().contains("Netflix") || s.platforms().contains("Hulu"))
+            .filter(s -> s.genres().contains("drama"))
+            .count();
+    assertEquals(
+        dramas,
+        facets.getBucketBasedFacets("genres").getBuckets().stream()
+            .filter(b -> b.getVal().equals("drama"))
+            .findFirst()
+            .orElseThrow()
+            .getCount());
+  }
+
+  @Test
+  void joinKeepsOnlyTheShowsOnTheWatchlist() throws Exception {
+    SolrTestHarness.createCollection("watchlist");
+    String[][] rows = {{"ana", "ST-001"}, {"ana", "OZ-001"}, {"ben", "BB-001"}};
+    for (String[] row : rows) {
+      SolrInputDocument doc = new SolrInputDocument();
+      doc.addField("id", row[0] + "-" + row[1]);
+      doc.addField("user_s", row[0]);
+      doc.addField("show_id_s", row[1]);
+      solr.add("watchlist", doc);
+    }
+    solr.commit("watchlist");
+
+    assertEquals(Set.of("ST-001", "OZ-001"), ids(WatchlistSearch.onWatchlistOf("ana")));
+    assertEquals(Set.of("BB-001"), ids(WatchlistSearch.onWatchlistOf("ben")));
+    assertEquals(Set.of(), ids(WatchlistSearch.onWatchlistOf("ana OR user_s:ben")));
+  }
+
+  private static Set<Object> ids(SolrQuery q) throws Exception {
+    return solr.query(SolrTestHarness.SHOWS, q).getResults().stream()
+        .map(d -> d.getFieldValue("id"))
+        .collect(Collectors.toSet());
   }
 
   @Test

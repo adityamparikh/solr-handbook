@@ -19,7 +19,7 @@ You write software for a living, and you have used HTTP, SQL and Java or Kotlin.
 1. **[What is Solr, and why?](chapters/01-why-solr.qmd)** What Solr is, how an index works inside, and whether you need one.
 2. **[Indexing](chapters/02-indexing.qmd)** Schemas, loading data, updating it, and rebuilding without downtime.
 3. **[Search](chapters/03-search.qmd)** Queries, facets, search by meaning, autocomplete, and why some queries are slow.
-4. **[SolrCloud](chapters/04-solrcloud.qmd)** Running, scaling and securing a cluster.
+4. **[SolrCloud](chapters/04-solrcloud.qmd)** Running, scaling, securing and backing up a cluster.
 5. **[Relevance](chapters/05-relevance.qmd)** Measuring results and making them better.
 6. **[Solr MCP](chapters/06-mcp.qmd)** Letting an AI assistant search your data.
 7. **[Alternatives](chapters/07-alternatives.qmd)** Elasticsearch and OpenSearch, compared fairly.
@@ -42,7 +42,7 @@ Colors mean the same thing all the way through:
 
 The same 30 TV shows appear in every chapter (§2.3). Where a picture shows measured numbers, it says so. Where numbers are made up to show a shape, it says that too.
 
-A **production tip** marks advice that is easy to miss and expensive to learn the hard way. Exercises have hints in [Appendix B](back-matter/appendix-exercise-hints.qmd).
+A **production tip** marks advice that is easy to miss and expensive to learn the hard way. Exercises have hints in [Appendix B](back-matter/appendix-exercise-hints.qmd), and [Appendix C](back-matter/appendix-also-worth-knowing.qmd) lists what the book leaves out.
 
 ## The code
 
@@ -55,7 +55,7 @@ cd solr-handbook/code
 ./gradlew integrationTest    # run against a real Solr 10.1 in Docker
 ```
 
-The Java for the Lucene example, indexing, updating, reindexing, eDisMax, facets, collapsing, partial and exact matching, vector and hybrid search, signals and Learning to Rank is copied into the book from those files, and a check keeps the two the same. Configuration files, shell commands and the Java in Chapters 4 and 6 are not covered by the tests.
+The Java for the Lucene example, indexing, updating, reindexing, deleting, eDisMax, facets, joins, collapsing, partial and exact matching, vector and hybrid search, signals and Learning to Rank is copied into the book from those files, and a check keeps the two the same. Configuration files, shell commands and the Java in Chapters 4 and 6 are not covered by the tests.
 
 ## Thanks
 

@@ -188,9 +188,61 @@ public static JsonQueryRequest platformAndYearFacets(String userQuery) {
 
 ![A terms facet on `platforms`, counted from the doc-values column. These are the real totals for the seed catalog.](figures/03-search/facet-counting){#fig-03-facet-counting fig-alt="Faceting reads the platforms column for every matching show and adds one to that platform's counter, giving Netflix 12, Max 4 and so on."}
 
+### Letting people tick several filters
+
+Someone ticks **Netflix**. With an ordinary filter, every other platform disappears from the sidebar, because no other platform is left in the results. The user can't add Hulu, or even see that it has anything.
+
+![The same click, with an ordinary filter and with a tagged one. The results are identical, and only the sidebar changes. Counts are from the seed catalog.](figures/03-search/multi-select){#fig-03-multi-select fig-alt="With an ordinary filter the platform facet shows only Netflix, 12. With a tagged filter that the platform facet ignores, it still shows Netflix 12, Max 4, Disney+ 3 and Hulu 3."}
+
+The fix is to give the filter a **tag**, and tell that one facet to ignore it:
+
+<!-- snippet: FacetSearch.java#multi-select -->
+```java
+/** The ticked platforms filter the shows, but not the platform counts. */
+public static JsonQueryRequest withPlatformsTicked(String... ticked) {
+  DomainMap ignoreTicks = new DomainMap().withTagsToExclude("platform");
+  TermsFacetMap platforms = new TermsFacetMap("platforms").withDomain(ignoreTicks);
+
+  return new JsonQueryRequest()
+      .setQuery("*:*")
+      .withFilter("{!terms f=platforms tag=platform}" + String.join(",", ticked))
+      .withFacet("platforms", platforms)
+      .withFacet("genres", new TermsFacetMap("genres"));
+}
+```
+
+The platform counts now answer "how many would I get if I ticked this one?" Genres still follow the filter, as they should. Use one tag for each group of checkboxes. The parser here is `{!terms}`, which matches any value in the list, so ticking two platforms shows both.
+
 ## 3.4 Other ways to match
 
 §1.6 covers phrases, prefixes, wildcards, ranges and fuzzy matching, and what each one costs. To combine partial and exact matching in one search box, see §3.12. For typos, use the spell checker (§3.7).
+
+### Joining documents
+
+Sometimes the condition is about a different document. "Shows on Ana's watch list" is one: the list changes all the time and doesn't belong inside the show. Keep it in a collection of its own, and **join**:
+
+![A join runs the inner search first, collects the ids it finds, and uses them as a filter.](figures/03-search/join-watchlist){#fig-03-join-watchlist fig-alt="The inner query finds Ana's two rows in the watchlist collection. Their show ids, ST-001 and OZ-001, become a filter on the shows collection."}
+
+<!-- snippet: WatchlistSearch.java#join -->
+```java
+/** Shows that are on this person's watch list, which is a collection of its own. */
+public static SolrQuery onWatchlistOf(String user) {
+  SolrQuery q = new SolrQuery("*:*");
+  q.addFilterQuery(
+      "{!join from=show_id_s fromIndex=watchlist to=id cache=false v=$mine}");
+  q.set("mine", "{!term f=user_s}" + user);
+  q.setFields("id", "title");
+  return q;
+}
+```
+
+It works like `WHERE id IN (SELECT …)` in SQL, and it is only a filter. Three limits follow from how it runs:
+
+- **You can't return or sort by fields from the other collection.** Only the matching ids come across.
+- **The other collection must be on the same servers.** Give it a single shard, with a replica on every node that holds `shows`. The [reference guide](https://solr.apache.org/guide/solr/latest/query-guide/join-query-parser.html) covers larger setups.
+- **It costs more than a plain filter,** and more with every id the inner search finds.
+
+So join only when copying isn't practical. If the value rarely changes, put it in the document when you index. For parts that always belong to one parent, use nested documents (§2.8.4).
 
 ## 3.5 Scoring
 

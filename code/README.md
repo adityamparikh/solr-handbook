@@ -30,10 +30,12 @@ The integration tests pull the Docker Official Image `solr:10.1.0` on first run.
 | `solrbook.indexing.ShowIndexer` | §2.6 | Batched indexing and `ConcurrentUpdateJettySolrClient` fire-and-forget indexing |
 | `solrbook.indexing.AtomicOp` | §2.8.1 | The six atomic-update modifier maps |
 | `solrbook.indexing.OptimisticLocking` | §2.8.3 | `_version_`-based optimistic concurrency: retry loop, insert-only, update-only |
+| `solrbook.indexing.ShowRemover` | §2.8.5 | Deleting by id and by query |
 | `solrbook.indexing.BulkReindexer` | §2.9.4 | cursorMark bulk reindex with bounded in-flight batches |
 | `solrbook.indexing.AliasSwap`, `BlueGreenReindex` | §2.9 | Pause writes, copy, check the counts, then move the alias |
 | `solrbook.search.EdismaxSearch` | §3.2 | The production eDisMax query (qf/pf/pf2/mm/tie/bq/boost) |
-| `solrbook.search.FacetSearch` | §3.3, §5.5 | JSON Facet API requests; `relatedness()` semantic knowledge graph |
+| `solrbook.search.FacetSearch` | §3.3, §5.5 | JSON Facet API requests; multi-select filters; `relatedness()` semantic knowledge graph |
+| `solrbook.search.WatchlistSearch` | §3.4 | A join: filter shows by documents in another collection |
 | `solrbook.search.KnnSearch` | §3.6 | `{!knn}` vector queries and the `{!rerank}` hybrid pattern |
 | `solrbook.search.HybridSearch` | §3.6 | Keyword plus vector search, merged by the rank fusion built into Solr 10.1 |
 | `solrbook.search.Rrf` | §3.6 | The same fusion in the client, for Solr before 9.11 and 10.1 |
