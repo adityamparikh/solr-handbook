@@ -1,20 +1,33 @@
 """Measures the disk space that each copy of a text field takes in Solr (§3.12).
 
-Usage: python3 tools/field_sizes.py movies.json title|extract [http://localhost:8983/solr/]
+  python3 tools/field_sizes.py docs.json FIELD [--with OTHER_FIELD] [--solr URL]
 
-movies.json: https://github.com/prust/wikipedia-movie-data (film data from Wikipedia).
-Each copy gets a temporary collection named size_*, merged to one segment and then deleted.
-Needs a SolrCloud node. The sizes in the book are from Solr 10.1.0.
+docs.json is a JSON array of documents, or one document per line. Documents without the
+field are skipped. --with also skips those without OTHER_FIELD.
+
+The numbers in the book are from Solr 10.1.0 and
+https://raw.githubusercontent.com/prust/wikipedia-movie-data/master/movies.json:
+
+  python3 tools/field_sizes.py movies.json title --with extract
+  python3 tools/field_sizes.py movies.json extract
+
+Use a test server in SolrCloud mode. Each copy gets a temporary collection named size_*,
+merged to one segment and then deleted.
 """
+import argparse
 import json
 import sys
 import time
 import urllib.error
 import urllib.request as R
 
-if len(sys.argv) < 3:
-    sys.exit(__doc__)
-B = sys.argv[3] if len(sys.argv) > 3 else "http://localhost:8983/solr/"
+parser = argparse.ArgumentParser(description="Measures what each copy of a field costs on disk.")
+parser.add_argument("docs", help="JSON array, or one JSON document per line")
+parser.add_argument("field")
+parser.add_argument("--with", dest="other", help="skip documents without this field")
+parser.add_argument("--solr", default="http://localhost:8983/solr/")
+args = parser.parse_args()
+B = args.solr.rstrip("/") + "/"
 
 
 def call(path, body=None):
@@ -87,10 +100,15 @@ def measure(number, values, copy):
     return index["sizeInBytes"]
 
 
-films = [film for film in json.load(open(sys.argv[1])) if film.get("extract")]
-values = [film[sys.argv[2]] for film in films]
+with open(args.docs, encoding="utf-8") as source:
+    content = source.read()
+docs = (json.loads(content) if content.lstrip().startswith("[")
+        else [json.loads(line) for line in content.splitlines() if line.strip()])
+values = [d[args.field] for d in docs if d.get(args.field) and (not args.other or d.get(args.other))]
+if not values or not isinstance(values[0], str):
+    sys.exit(f"No text found in the field {args.field!r}.")
 average = sum(len(v.encode()) for v in values) / len(values)
-print(f"{len(values)} films, {average:.1f} bytes of text each")
+print(f"{len(values)} documents, {average:.1f} bytes of text each")
 base = measure(0, values, None)
 for number, (label, copy) in enumerate(COPIES.items(), 1):
     print(f"{label:22} {(measure(number, values, copy) - base) / len(values):6.1f} bytes", flush=True)

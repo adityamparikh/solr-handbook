@@ -765,7 +765,61 @@ Four ways to save space:
 - **Turn off `docValues`** on a `string` you only match on and never sort or facet by. Here that saves 11 of 27 bytes.
 - **Copy short fields only.** Titles and names, not descriptions.
 
-> **Production tip: measure your own fields.** The share of repeated words decides the result, so your numbers will differ. The script is [`tools/field_sizes.py`](https://github.com/adityamparikh/solr-handbook/blob/main/tools/field_sizes.py). Leave room for more than it reports, because a live index also holds deleted documents and needs free space to merge.
+### What that means for the whole index
+
+Three times the size of a *title* is not three times the size of the *index*. It depends on how much of the index the copied field makes up. These are complete indexes of the same films:
+
+| What is indexed | Bytes per film | 100 million films |
+|:---|---:|---:|
+| Title and description, searchable and stored | 339 | 34 GB |
+| The same, plus string and reversed copies of the **title** | 389 (+15%) | 39 GB |
+| The same, plus those copies of the **description** too | 1,068 (3 times) | 107 GB |
+
+: The same films, with copies of the short field only, and of both. The last column is simple multiplication, not a measurement. {#tbl-03-index-growth}
+
+Copy the short fields freely. Think twice about the long ones: a `string` copy of a description takes more space than the text, and hardly anyone searches for a whole description word for word.
+
+### Measuring your own index
+
+**1. How big is it?** Ask each node for the size of its cores:
+
+```bash
+curl 'http://localhost:8983/solr/admin/cores?action=STATUS'
+```
+
+Look for `sizeInBytes` and `numDocs` under `index`. Divide one by the other to get bytes per document. Every replica has its own copy, so add them all up when you plan disks. For a graph over time, use the metric `solr_core_index_size_megabytes` (§4.14).
+
+**2. Which fields take the space?** Solr can estimate it:
+
+```bash
+curl 'http://localhost:8983/solr/admin/collections?action=COLSTATUS&collection=shows&rawSize=true'
+```
+
+The answer lists the fields by size under `fieldsBySize`, and the structures under `typesBySize`. Use it to find the big fields, not to plan disks. It estimates the data before compression, reads only a sample of a large index, and can be well off. For our reversed descriptions it reported 4.6 MB, and they really took 8.3 MB. It also puts a heavy load on the disks of the shard leaders, so run it at a quiet time. The [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/collection-management.html#colstatus) explains the options.
+
+**3. Which structure takes the space?** The files in the core's `data/index` folder tell you exactly:
+
+| Files ending in | Structure |
+|:---|:---|
+| `.tim`, `.tip` | Term dictionary |
+| `.doc`, `.pos` | Postings: documents, and positions |
+| `.dvd` | Doc values |
+| `.fdt` | Stored fields |
+| `.vec`, `.vex` | Vectors, and the graph that links them |
+
+: Where each structure from §1.4 lives on disk. {#tbl-03-index-files}
+
+Small segments pack everything into one `.cfs` file, so look at the large ones.
+
+**4. What would a new copy cost?** Try it before you change the schema. The script behind the numbers in this section takes a file of your own documents and the name of a field, and measures every kind of copy:
+
+```bash
+python3 tools/field_sizes.py my-docs.json title
+```
+
+It is in the [companion repository](https://github.com/adityamparikh/solr-handbook/blob/main/tools/field_sizes.py). Run it against a test server, with as large a sample as you can. Small samples make copies look more expensive than they are: with a quarter of the films, the searchable copies took up to 25 percent more per title.
+
+> **Production tip: leave room to work.** The script measures a freshly merged index. A live one also holds deleted documents, and a full merge writes the new index next to the old one. Keep at least as much disk space free as the index takes.
 
 ## 3.13 Why some queries are expensive
 
