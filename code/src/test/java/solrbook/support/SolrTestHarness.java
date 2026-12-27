@@ -15,11 +15,13 @@ import org.testcontainers.utility.DockerImageName;
  * the mapped port.
  *
  * <p>The image is the Docker Official Image {@code solr} (§2.7 of the handbook), pinned
- * to a concrete version and overridable with {@code -Dsolr.image=solr:9.9}.
+ * to a concrete version and overridable with {@code -Dsolr.image=solr:9.11}. Without
+ * Docker, {@code -Dsolr.url=http://localhost:8983/solr} runs the suite against a Solr you
+ * started yourself; it must be empty and have {@code SOLR_MODULES=language-models,ltr}.
  */
 public final class SolrTestHarness {
 
-  public static final String IMAGE = System.getProperty("solr.image", "solr:10.0.0");
+  public static final String IMAGE = System.getProperty("solr.image", "solr:10.1.0");
   public static final String SHOWS = "shows";
 
   /**
@@ -35,7 +37,7 @@ public final class SolrTestHarness {
           .withCollection(SHOWS)
           // §3.6: the text-to-vector capability ships as the language-models module
           // (named "llm" in Solr 9.8/9.9).
-          .withEnv("SOLR_MODULES", "language-models");
+          .withEnv("SOLR_MODULES", "language-models,ltr");
 
   private static SolrClient client;
   private static boolean showsReady;
@@ -52,10 +54,13 @@ public final class SolrTestHarness {
 
   public static synchronized SolrClient client() {
     if (client == null) {
-      org.testcontainers.Testcontainers.exposeHostPorts(HOST_STUB_PORT);
-      CONTAINER.start();
-      String baseUrl =
-          "http://" + CONTAINER.getHost() + ":" + CONTAINER.getSolrPort() + "/solr";
+      String baseUrl = System.getProperty("solr.url");
+      boolean ownContainer = baseUrl == null;
+      if (ownContainer) {
+        org.testcontainers.Testcontainers.exposeHostPorts(HOST_STUB_PORT);
+        CONTAINER.start();
+        baseUrl = "http://" + CONTAINER.getHost() + ":" + CONTAINER.getSolrPort() + "/solr";
+      }
       client =
           new HttpJettySolrClient.Builder(baseUrl)
               .withConnectionTimeout(10, TimeUnit.SECONDS)
@@ -70,7 +75,9 @@ public final class SolrTestHarness {
                     } catch (Exception ignored) {
                       // closing on JVM shutdown; nothing useful left to do
                     }
-                    CONTAINER.stop();
+                    if (ownContainer) {
+                      CONTAINER.stop();
+                    }
                   }));
     }
     return client;
@@ -84,6 +91,9 @@ public final class SolrTestHarness {
   public static synchronized SolrClient showsCollection() throws Exception {
     SolrClient c = client();
     if (!showsReady) {
+      if (System.getProperty("solr.url") != null) {
+        createCollection(SHOWS);
+      }
       solrbook.indexing.ShowsSchema.create(c, SHOWS);
       solrbook.indexing.ShowIndexer.indexShows(c, SHOWS, solrbook.indexing.SeedCatalog.shows());
       c.commit(SHOWS);
@@ -99,6 +109,11 @@ public final class SolrTestHarness {
    * the live {@code _default} configset, and the second collection's Schema API setup
    * would collide with fields the first one already added.
    */
+  /** The name a container uses to reach a stub on this host. */
+  public static String stubHost() {
+    return System.getProperty("solr.url") == null ? "host.testcontainers.internal" : "localhost";
+  }
+
   public static SolrClient createCollection(String name) throws Exception {
     SolrClient c = client();
     CollectionAdminRequest.createCollection(name, 1, 1).process(c);

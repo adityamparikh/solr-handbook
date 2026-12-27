@@ -3,10 +3,15 @@
 package solrbook.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashSet;
 import java.util.List;
 import org.apache.solr.client.solrj.SolrClient;
+import org.apache.solr.client.solrj.SolrRequest;
+import org.apache.solr.client.solrj.request.GenericSolrRequest;
+import org.apache.solr.client.solrj.request.RequestWriter;
 import org.apache.solr.client.solrj.response.QueryResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -57,15 +62,44 @@ class VectorSearchIntegrationTest {
     }
   }
 
+  private static List<String> ids(QueryResponse resp) {
+    return resp.getResults().stream().map(d -> (String) d.getFieldValue("id")).toList();
+  }
+
   @Test
-  void rerankBlendsVectorSimilarityIntoLexicalResults() throws Exception {
-    // A single-term query: the §3.2 mm spec ("2<-1 ...") requires ALL terms of a
-    // two-term query to match, and the rerank can only reorder what BM25 retrieved.
-    var hybrid =
-        KnnSearch.rerankWithVectors(
-            EdismaxSearch.showsQuery("mystery"), "embedding", 50, 2.0, DARK_SCIFI);
-    QueryResponse resp = solr.query(SolrTestHarness.SHOWS, hybrid);
-    assertTrue(resp.getResults().getNumFound() > 0);
+  void rerankReordersTheLexicalResults() throws Exception {
+    List<String> plain = ids(solr.query(SolrTestHarness.SHOWS, EdismaxSearch.showsQuery("drama")));
+    List<String> reranked =
+        ids(
+            solr.query(
+                SolrTestHarness.SHOWS,
+                KnnSearch.rerankWithVectors(
+                    EdismaxSearch.showsQuery("drama"), "embedding", 50, 100.0, DARK_SCIFI)));
+    assertTrue(plain.size() > 2);
+    assertEquals(new HashSet<>(plain), new HashSet<>(reranked), "rerank must not add or drop");
+    assertNotEquals(plain, reranked, "a heavy vector weight must change the order");
+  }
+
+  @Test
+  void hybridFindsWhatEitherQueryAloneWouldMiss() throws Exception {
+    configureHybridHandler();
+    String vector = java.util.Arrays.toString(DARK_SCIFI);
+    // "crown" matches only The Crown, which is nowhere near a dark sci-fi vector.
+    List<String> found =
+        ids(HybridSearch.hybrid("crown", vector, 10).process(solr, SolrTestHarness.SHOWS));
+    assertTrue(found.contains("TC-001"), "keyword match missing from " + found);
+    assertTrue(found.contains("SVR-001"), "vector match missing from " + found);
+  }
+
+  private static void configureHybridHandler() throws Exception {
+    String config =
+        """
+        {"add-searchcomponent": {"name": "combined_query", "class": "solr.CombinedQueryComponent"},
+         "add-requesthandler": {"name": "/hybrid", "class": "solr.CombinedQuerySearchHandler"}}
+        """;
+    var request = new GenericSolrRequest(SolrRequest.METHOD.POST, "/config").setRequiresCollection(true);
+    request.setContentWriter(new RequestWriter.StringPayloadContentWriter(config, "application/json"));
+    solr.request(request, SolrTestHarness.SHOWS);
   }
 
   @Test

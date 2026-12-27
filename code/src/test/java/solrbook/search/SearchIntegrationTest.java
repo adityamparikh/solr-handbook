@@ -49,6 +49,7 @@ class SearchIntegrationTest {
             SolrTestHarness.SHOWS,
             EdismaxSearch.showsQuery(
                 "drama", "platforms:Netflix", "release_year:[2015 TO 2026]"));
+    assertTrue(resp.getResults().getNumFound() > 0, "the filters must leave something to check");
     for (var doc : resp.getResults()) {
       String id = (String) doc.getFieldValue("id");
       Show show =

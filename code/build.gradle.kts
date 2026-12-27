@@ -15,7 +15,7 @@ repositories {
     mavenCentral()
 }
 
-val solrVersion = "10.0.0"
+val solrVersion = "10.1.0"
 val testcontainersVersion = "1.21.4"
 
 dependencies {
@@ -63,4 +63,8 @@ val integrationTest = tasks.register<Test>("integrationTest") {
         includeTags("integration")
     }
     shouldRunAfter(tasks.test)
+    // -Dsolr.image picks the Docker image. -Dsolr.url skips Docker and uses a running Solr.
+    listOf("solr.image", "solr.url").forEach { key ->
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
 }

@@ -16,7 +16,6 @@ public final class EdismaxSearch {
   /** "Find a stranger-things-like show, prefer newer and ongoing series." */
   public static SolrQuery showsQuery(String userQuery) {
     SolrQuery q = new SolrQuery();
-    q.setRequestHandler("/select");
     q.setParam("defType", "edismax");
     q.setQuery(userQuery);
     q.setParam("qf", "title^3 cast^2 description^1 text_all^0.5");

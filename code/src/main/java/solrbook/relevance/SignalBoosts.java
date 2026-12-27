@@ -2,38 +2,54 @@
 
 package solrbook.relevance;
 
+import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.stream.Collectors;
+import org.apache.solr.client.solrj.SolrClient;
+import org.apache.solr.client.solrj.request.SolrQuery;
+import org.apache.solr.common.SolrDocument;
 
-/**
- * Query-time signals boosting (§5.3 of the handbook): turn the aggregated per-document
- * weights for a query into an eDisMax multiplicative {@code boost} function of the form
- * {@code sum(1,if(termfreq(id,'DOC'),WEIGHT,0),...)}.
- *
- * <p>The leading {@code 1} is load-bearing: {@code boost} multiplies the BM25 score, so
- * without it every document that has no signal would have its score multiplied by zero.
- * With it, signal-less documents keep their score and signaled documents are scaled by
- * {@code 1 + weight}.
- */
+/** Query-time signals boosting (§5.3 of the handbook). */
 public final class SignalBoosts {
 
   private SignalBoosts() {}
 
-  /**
-   * @param weightsByDocId aggregated signal weight per document id for the current query
-   * @return a function-query string usable as the eDisMax {@code boost} parameter, or
-   *     {@code null} when there are no signals (callers should omit the parameter)
-   */
-  public static String boostExpression(Map<String, Double> weightsByDocId) {
-    if (weightsByDocId.isEmpty()) {
+  /** The same cleanup when a click is logged and when it is looked up. */
+  public static String normalize(String userQuery) {
+    return userQuery.strip().toLowerCase(Locale.ROOT);
+  }
+
+  // snippet:signal-boost
+  /** The boost for this search, or null if nobody has clicked on its results yet. */
+  public static String boostFor(SolrClient solr, String userQuery) throws Exception {
+    SolrQuery lookup =
+        new SolrQuery("{!term f=query_s v=$asked}")
+            .setFields("doc_id", "count_i")
+            .setSort("count_i", SolrQuery.ORDER.desc)
+            .setRows(50);
+    lookup.set("asked", normalize(userQuery));
+    return boostExpression(solr.query("shows_signals_aggr", lookup).getResults());
+  }
+
+  static String boostExpression(List<SolrDocument> mostClickedFirst) {
+    if (mostClickedFirst.isEmpty()) {
       return null;
     }
-    return weightsByDocId.entrySet().stream()
+    double most = Math.log1p(clicks(mostClickedFirst.get(0)));
+    return mostClickedFirst.stream()
         .map(
-            e ->
-                String.format(
-                    Locale.ROOT, "if(termfreq(id,'%s'),%.3f,0)", e.getKey(), e.getValue()))
+            d ->
+                String.format( // Locale.ROOT: some locales would print 0,605
+                    Locale.ROOT,
+                    "if(termfreq(id,'%s'),%.3f,0)",
+                    d.getFieldValue("doc_id"),
+                    Math.log1p(clicks(d)) / most))
+        // boost multiplies. The leading 1 keeps shows without clicks at their own score.
         .collect(Collectors.joining(",", "sum(1,", ")"));
+  }
+  // end:signal-boost
+
+  private static long clicks(SolrDocument d) {
+    return ((Number) d.getFieldValue("count_i")).longValue();
   }
 }

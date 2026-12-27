@@ -2,6 +2,7 @@
 
 package solrbook.indexing;
 
+import java.util.function.UnaryOperator;
 import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.common.SolrDocument;
 import org.apache.solr.common.SolrException;
@@ -24,7 +25,7 @@ public final class OptimisticLocking {
    * update lost the race {@code maxRetries} times.
    */
   public static boolean updateRatingWithRetry(
-      SolrClient client, String collection, String id, float newRating, int maxRetries)
+      SolrClient client, String collection, String id, UnaryOperator<Float> change, int maxRetries)
       throws Exception {
     for (int attempt = 0; attempt < maxRetries; attempt++) {
       // Real-Time Get (NOT /select — a query could return stale, pre-commit state).
@@ -36,7 +37,8 @@ public final class OptimisticLocking {
 
       SolrInputDocument doc = new SolrInputDocument();
       doc.addField("id", id);
-      doc.addField("rating", AtomicOp.set(newRating));
+      float oldRating = ((Number) current.getFieldValue("rating")).floatValue();
+      doc.addField("rating", AtomicOp.set(change.apply(oldRating)));
       doc.addField(CommonParams.VERSION_FIELD, version);
 
       try {

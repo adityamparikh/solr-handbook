@@ -74,7 +74,7 @@ class TextToVectorIntegrationTest {
         solr,
         COLLECTION,
         TextToVector.openAiModelJson(
-            MODEL, stub.baseUrl("host.testcontainers.internal"), "test-key", "stub-model"));
+            MODEL, stub.baseUrl(SolrTestHarness.stubHost()), "test-key", "stub-model"));
     // The model store is a managed resource: reload so live components see the upload.
     CollectionAdminRequest.reloadCollection(COLLECTION).process(solr);
 

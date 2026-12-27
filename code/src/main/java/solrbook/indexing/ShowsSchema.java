@@ -76,6 +76,7 @@ public final class ShowsSchema {
     addCopyField(client, collection, "cast", List.of("cast_str", "text_all"));
     addCopyField(client, collection, "description", List.of("text_all"));
     addCopyField(client, collection, "creator", List.of("text_all"));
+    addCopyField(client, collection, "genres", List.of("text_all"));
   }
 
   /**
