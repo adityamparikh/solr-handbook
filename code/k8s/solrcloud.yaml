@@ -1,0 +1,63 @@
+# A production-style SolrCloud for the Apache Solr Operator (§4.12 of the handbook).
+# Not covered by the companion tests.
+apiVersion: solr.apache.org/v1beta1
+kind: SolrCloud
+metadata:
+  name: prod-solr
+  namespace: solr
+spec:
+  replicas: 3
+  solrImage:
+    repository: solr
+    tag: "10.1.0"          # needs operator v0.10.0 or later
+    pullPolicy: IfNotPresent
+
+  # JVM
+  solrJavaMem: "-Xms4g -Xmx4g"
+  solrOpts:   "-XX:+UseG1GC -XX:MaxGCPauseMillis=200"
+
+  # External (provided) ZK ensemble - recommended for production
+  zookeeperRef:
+    connectionInfo:
+      externalConnectionString: "zk-0.zk-hs.zk.svc:2181,zk-1.zk-hs.zk.svc:2181,zk-2.zk-hs.zk.svc:2181"
+      chroot: "/prod-solr"
+
+  # Persistent storage per pod
+  dataStorage:
+    persistent:
+      reclaimPolicy: Retain
+      pvcTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          storageClassName: "ssd"
+          resources:
+            requests:
+              storage: "100Gi"
+
+  customSolrKubeOptions:
+    podOptions:
+      resources:
+        requests: { cpu: "2", memory: "6Gi" }
+        limits:   { cpu: "4", memory: "8Gi" }
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: solr-cloud
+                    operator: In
+                    values: ["prod-solr"]
+              topologyKey: kubernetes.io/hostname
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: solr-cloud
+                      operator: In
+                      values: ["prod-solr"]
+                topologyKey: topology.kubernetes.io/zone
+
+  solrAddressability:
+    podPort: 8983
+    commonServicePort: 80

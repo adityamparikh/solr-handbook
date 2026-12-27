@@ -4,35 +4,41 @@ package solrbook.relevance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import org.apache.solr.common.SolrDocument;
 import org.junit.jupiter.api.Test;
 
 class SignalBoostsTest {
 
-  @Test
-  void buildsAMultiplicativeSafeBoostExpression() {
-    Map<String, Double> weights = new LinkedHashMap<>();
-    weights.put("ST-001", 1.0);
-    weights.put("WED-001", 0.554);
+  private static SolrDocument row(String id, long clicks) {
+    return new SolrDocument(Map.of("doc_id", id, "count_i", clicks));
+  }
 
-    String boost = SignalBoosts.boostExpression(weights);
+  @Test
+  void mostClickedShowDoublesAndOthersScaleDown() {
     assertEquals(
-        "sum(1,if(termfreq(id,'ST-001'),1.000,0),if(termfreq(id,'WED-001'),0.554,0))", boost);
+        "sum(1,if(termfreq(id,'ST-001'),1.000,0),if(termfreq(id,'BM-001'),0.605,0))",
+        SignalBoosts.boostExpression(List.of(row("ST-001", 940), row("BM-001", 62))));
   }
 
   @Test
-  void leadingOneKeepsUnsignaledDocsAlive() {
-    // boost is multiplicative: without the leading 1, a doc with no signal would have
-    // its BM25 score multiplied by 0.
-    String boost = SignalBoosts.boostExpression(Map.of("ST-001", 0.7));
-    assertTrue(boost.startsWith("sum(1,"));
+  void decimalCommaLocalesDoNotLeakIntoTheQuery() {
+    Locale before = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.GERMANY);
+      assertEquals(
+          "sum(1,if(termfreq(id,'ST-001'),1.000,0))",
+          SignalBoosts.boostExpression(List.of(row("ST-001", 3))));
+    } finally {
+      Locale.setDefault(before);
+    }
   }
 
   @Test
-  void emptySignalsMeansNoBoostParameter() {
-    assertNull(SignalBoosts.boostExpression(Map.of()));
+  void noClicksMeansNoBoost() {
+    assertNull(SignalBoosts.boostExpression(List.of()));
   }
 }

@@ -9,8 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Client-side Reciprocal Rank Fusion (§3.6 of the handbook). Native RRF lands in Solr
- * 10.1 / 9.11 (SOLR-17319); until then, run the lexical and vector queries in parallel
+ * Client-side Reciprocal Rank Fusion, for Solr before 9.11 and 10.1. Newer versions do it
+ * on the server, see {@link HybridSearch}. Run the lexical and vector queries in parallel
  * and fuse the two ranked lists here: {@code RRF(d) = sum over retrievers of 1/(k + rank)}.
  *
  * <p>Score scales never enter the computation — only rank positions — which is the whole

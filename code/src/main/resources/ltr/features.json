@@ -1,0 +1,21 @@
+[
+  { "name": "originalScore",
+    "class": "org.apache.solr.ltr.feature.OriginalScoreFeature",
+    "store": "v1" },
+  { "name": "titleMatch",
+    "class": "org.apache.solr.ltr.feature.SolrFeature",
+    "params": { "q": "{!field f=title}${user_query}" },
+    "store": "v1" },
+  { "name": "popularity",
+    "class": "org.apache.solr.ltr.feature.FieldValueFeature",
+    "params": { "field": "popularity" },
+    "store": "v1" },
+  { "name": "rating",
+    "class": "org.apache.solr.ltr.feature.FieldValueFeature",
+    "params": { "field": "rating" },
+    "store": "v1" },
+  { "name": "isOngoing",
+    "class": "org.apache.solr.ltr.feature.SolrFeature",
+    "params": { "fq": ["status:ongoing"] },
+    "store": "v1" }
+]

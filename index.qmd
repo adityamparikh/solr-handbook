@@ -1,100 +1,73 @@
 # Preface {.unnumbered}
 
-This handbook is a current, opinionated, code-first walkthrough of Apache Solr 10 — its internals, indexing pipeline, query layer, distributed runtime (SolrCloud), the Model Context Protocol integration, and the broader search-engine landscape it lives in. Every chapter mixes theory with concrete XML, JSON, and SolrJ Java snippets you can run. Diagrams are written in [Mermaid](https://mermaid.js.org/) and live as text in the source repository.
+This is a book for engineers who need to build search with Apache Solr and want to understand what they are building. Every idea that has a shape is drawn, and every important example is code you can run.
 
-The book covers Apache Solr 10.0.0 (released March 2026) and explicitly calls out differences from Solr 9.x where they affect upgrades. Concepts that have been stable for multiple major versions are presented without version drift; concepts that changed recently are tagged with the JIRA ticket and release in which they landed.
+It is not a reference manual. The [Apache Solr Reference Guide](https://solr.apache.org/guide/solr/latest/) already is one, it is excellent, and this book links to it wherever you might want every last option. What you get here is the part a reference can't give you: how the pieces fit together, which choice to make, and what goes wrong.
 
-## Who this book is for
+The book is written for **Solr 10.1**, and its code is tested on that version. If you are moving from Solr 9, start with [Appendix A](back-matter/appendix-upgrade-9-to-10.qmd).
 
-This book assumes:
+## Who it is for
 
-- **You are a working software engineer.** You know Java, HTTP, SQL, and at least one relational database. You have written REST APIs.
-- **You are not a complete beginner with search.** You understand what a search box is and have probably used Elasticsearch or Solr at least casually. If you have never seen an inverted index, [Chapter 1](chapters/01-why-solr.qmd) is for you; the rest of the book builds on it.
-- **You work in a JVM shop.** Code samples are Java/SolrJ. The architectural advice is language-neutral, but the runnable code is not.
+You write software for a living, and you have used HTTP, SQL and Java or Kotlin. You don't need to know anything about search. The ideas apply in any language, but the client code is Java.
 
-It is **not** written for:
+## The chapters
 
-- Pure data scientists looking for retrieval-augmented-generation recipes. ([Chapter 5](chapters/05-relevance.qmd) touches relevance engineering, but this is an infrastructure book.)
-- Operators of pre-9.x Solr clusters who need an upgrade-only guide. Major-version migration steps are flagged but not exhaustively documented.
-- Readers expecting Python, Ruby, or Node.js client examples. The patterns transfer; the code does not.
+1. **[What is Solr, and why?](chapters/01-why-solr.qmd)** What Solr is, how an index works inside, and whether you need one.
+2. **[Indexing](chapters/02-indexing.qmd)** Schemas, loading data, updating it, and rebuilding without downtime.
+3. **[Search](chapters/03-search.qmd)** Queries, facets, search by meaning, autocomplete, and why some queries are slow.
+4. **[SolrCloud](chapters/04-solrcloud.qmd)** Running, scaling and securing a cluster.
+5. **[Relevance](chapters/05-relevance.qmd)** Measuring results and making them better.
+6. **[Solr MCP](chapters/06-mcp.qmd)** Letting an AI assistant search your data.
+7. **[Alternatives](chapters/07-alternatives.qmd)** Elasticsearch and OpenSearch, compared fairly.
 
-## How to read this book
+Read Chapters 1 to 4 in order. The rest stand on their own.
 
-Chapters 1–4 build on each other and are best read in order. Chapters 5–7 stand alone once that spine is in place.
+## How to read the pictures
 
-- **[Chapter 1 — Why Solr](chapters/01-why-solr.qmd)** establishes why a B-tree over `VARCHAR` is the wrong tool for full-text search, walks through the inverted index as it actually lives on disk in a Lucene segment, and ends with a decision framework: Solr vs. SQL vs. a vector database vs. PostgreSQL FTS.
-- **[Chapter 2 — Indexing](chapters/02-indexing.qmd)** covers the schema (managed-schema, field types, `copyField`, `dynamicField`, `docValues`, multivalued and dynamic fields), the SolrJ indexing path, partial updates with optimistic concurrency, reindexing strategy, hard vs. soft commits, and segment merging.
-- **[Chapter 3 — Search](chapters/03-search.qmd)** is the query layer: request handlers, queries vs. filters and the caches behind them, post-filters, pagination that survives depth, the Standard / DisMax / eDisMax parsers, field and range facets (JSON Facet API), BM25 in honest detail, vector and hybrid retrieval, suggesters, highlighting, collapse/expand, and how to debug a slow request.
-- **[Chapter 4 — SolrCloud](chapters/04-solrcloud.qmd)** is the distributed runtime: ZooKeeper, shards, NRT/TLOG/PULL replicas, document routing, leader election, the Collections API, the Apache Solr Operator on Kubernetes, and monitoring.
-- **[Chapter 5 — Relevance Engineering](chapters/05-relevance.qmd)** measures and improves what queries return: judgment lists with Quepid and NDCG, the signals plane, learning-to-rank with the `ltr` module, the `relatedness()` aggregation, and editorial overrides with the Query Elevation Component.
-- **[Chapter 6 — Solr MCP](chapters/06-mcp.qmd)** exposes a Solr collection to an LLM through the Model Context Protocol: server architecture, the four MCP primitives, STDIO vs. HTTP transports, OAuth2 security, observability with the LGTM stack, and how to design tools an LLM can use well.
-- **[Chapter 7 — Alternatives](chapters/07-alternatives.qmd)** compares Solr to Elasticsearch and OpenSearch in 2026 — licensing history, architecture, API surface, performance reality, migration considerations, and the MCP servers offered by all three engines (§7.9).
+Colors mean the same thing all the way through:
 
-Each chapter opens with a callout box listing its prerequisites and what you will learn. For a single topic, use the [Index](back-matter/book-index.qmd).
+| Color | What it stands for |
+|---|---|
+| **Amber** | The term dictionary: the sorted list of words |
+| **Blue** | Postings: which documents contain a word |
+| **Green** | Doc values: columns for sorting and counting |
+| **Brown** | Documents and their stored fields |
+| **Purple** | Vectors |
+| **Dark ink** | Your query and its results |
+| **Red** | Wasted work, failures and deletions |
 
-## Companion code
+The same 30 TV shows appear in every chapter (§2.3). Where a picture shows measured numbers, it says so. Where numbers are made up to show a shape, it says that too.
 
-Every load-bearing example in this book exists as **runnable, tested Java code** in the [`code/` directory of the book's repository](https://github.com/adityamparikh/solr-handbook/tree/main/code): a Gradle project targeting Solr 10.0.0 and SolrJ 10.0.0 on Java 21. It contains the 30-show seed catalog from §2.3, the schema built via the Schema API, the indexing/partial-update/reindex patterns from Chapter 2, the eDisMax/facet/vector/RRF code from Chapter 3, and the NDCG and signals-boosting implementations from Chapter 5.
+A **production tip** marks advice that is easy to miss and expensive to learn the hard way. Exercises have hints in [Appendix B](back-matter/appendix-exercise-hints.qmd).
+
+## The code
+
+The [`code/`](https://github.com/adityamparikh/solr-handbook/tree/main/code) folder is a Gradle project for Java 21:
 
 ```bash
 git clone https://github.com/adityamparikh/solr-handbook.git
 cd solr-handbook/code
-./gradlew build              # compile + unit tests (no Docker needed)
-./gradlew integrationTest    # Testcontainers tests against a real solr:10.0.0
+./gradlew build              # compile and run the unit tests
+./gradlew integrationTest    # run against a real Solr 10.1 in Docker
 ```
 
-The unit tests double as fact-checks — `RrfTest` reproduces the §3.6 worked RRF table digit for digit and `NdcgTest` verifies the §5.1 formula — and the integration tests drive every Chapter 2–3 example against a real Solr 10 in Docker. CI runs both suites on every change.
+The Java for the Lucene example, indexing, updating, reindexing, eDisMax, facets, collapsing, partial and exact matching, vector and hybrid search, signals and Learning to Rank is copied into the book from those files, and a check keeps the two the same. Configuration files, shell commands and the Java in Chapters 4 and 6 are not covered by the tests.
 
-## Conventions
+## Thanks
 
-- **`Monospaced text`** denotes code, field names, configuration keys, file paths, JIRA tickets, and shell commands.
-- **Production tip — _xxx_.** Blue-bar callouts mark hard-won operational advice that contradicts the obvious default. Read these even if you skim the surrounding prose.
-- **Solr 9 difference — _xxx_.** Green-bar callouts mark behaviour that changed between Solr 9 and Solr 10. Skip these if you are starting fresh on Solr 10; if you are planning an upgrade, they are consolidated into a single checklist in [Appendix A](back-matter/appendix-upgrade-9-to-10.qmd).
-- **Citations.** Authoritative references (Apache Solr Reference Guide, JIRA tickets, Lucene Javadoc, published papers) are linked inline on first use and gathered in the [References](back-matter/references.qmd) section at the end of the book.
-- **Exercises.** Every chapter except Chapter 6 ends with exercises. Hints — pointers to the right section and the insight each exercise tests, not worked solutions — are gathered in [Appendix B](back-matter/appendix-exercise-hints.qmd).
-- **Figure and table numbering.** Figures and tables are numbered per chapter (`Figure 6.1`, `Table 6.3`) and cross-referenced inline. The PDF, HTML, and EPUB builds all use the same numbering.
+I planned this book, chose what went in it and directed every revision. Claude (Anthropic) drafted the text, drawings and code. The main Java examples are tested against Solr 10.1. The mistakes are mine.
 
-## Diagrams
-
-Most diagrams are written in [Mermaid](https://mermaid.js.org/) and rendered at build time: they diff cleanly in version control, survive Markdown → PDF / HTML / EPUB conversion without hand re-rendering, and you can copy any of them into <https://mermaid.live/> to edit and adapt for your own designs. The exceptions are a handful of figures in [Chapter 6](chapters/06-mcp.qmd) — the integration model, the architecture, the four primitives, the Skills-vs-MCP comparison, and the transport topologies — which are images adapted from the companion conference talk (credited in the Acknowledgements) and ship as raster files under `chapters/figures/`.
-
-The diagram style is intentionally consistent:
-
-- **Flowcharts** (`flowchart LR` for left-to-right pipelines, `flowchart TB` for top-down state machines) show data flow and dependency direction.
-- **Sequence diagrams** (`sequenceDiagram`) show wire-level interactions across nodes — used for leader election, distributed query flow, and update sequences.
-- **Box labels** describe *what a thing is*; **arrow labels** describe *what crosses the boundary*. If a label describes an action ("commit", "fan out", "watch fires"), it lives on the arrow, not the box.
-- **Bracket conventions:** `[square brackets]` for processes/components, `(rounded)` for data stores, `((double circles))` for terminal/start states. Same as standard UML/flowchart practice.
-
-When a diagram is dense (e.g., the HNSW graph walk in §3.6), it is intentionally so — the alternative would be three smaller diagrams that don't fit on one page. Read it slowly.
-
-## A note on the title
-
-I chose "Practical Engineering Handbook" deliberately. This is not a reference manual — the official Apache Solr Reference Guide already fills that role excellently and is updated with every release. It is also not a relevance-theory book — *Relevant Search* (Turnbull & Berryman, 2016) and *AI-Powered Search* (Grainger, Turnbull, Irwin, 2025) cover that territory better than I could in one chapter. This book is the missing middle: the operational, code-level, "what do I actually type" companion that takes a working JVM engineer from "I have heard of Solr" to "I have shipped Solr to production."
-
-## Acknowledgements
-
-This book was written with Claude (Anthropic) as a drafting and review partner. All technical claims have been independently verified against the Apache Solr 10 source, the reference guide, and live testing where applicable. Errors are mine.
-
-Thanks to the Apache Solr committers and the Lucene community for two decades of patient stewardship. Thanks to the authors of *Solr in Action*, *Relevant Search*, and *AI-Powered Search* — this book stands on their shoulders.
-
-Several diagrams in [Chapter 6](chapters/06-mcp.qmd) are adapted from *Talk to Solr: Natural-Language Search with MCP*, presented at Community over Code 2026 by Aditya Parikh and Eric Pugh.
+Thanks to the Solr committers and the Lucene community for two decades of patient work, and to the authors of *Solr in Action*, *Relevant Search* and *AI-Powered Search*. Several drawings in Chapter 6 are adapted from my slides for *Talk to Solr: Natural-Language Search with MCP*, which I presented with Eric Pugh at Community over Code 2026.
 
 ---
 
-## Copyright and edition {.unnumbered}
+## Copyright {.unnumbered}
 
-**Apache Solr: A Practical Engineering Handbook**
-First edition, May 2026.
-© 2026 Aditya Parikh. Some rights reserved.
+**The Apache Solr Handbook: A Practical, Illustrated Guide for Engineers Building Search**\
+Illustrated edition, December 2026. © 2026 Aditya Parikh.
 
-This work is licensed under the [Creative Commons Attribution 4.0 International License (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). You may share and adapt the material for any purpose, including commercially, with attribution to the author.
+The text and drawings are licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). You may share and adapt them for non-commercial purposes, with credit to the author, if you pass your version on under the same license. For commercial use, please ask. The Apache Solr logo and the screenshots of other products belong to their owners and are not covered by that license. The code, including the parts of it printed in this book, is licensed separately, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
-The companion source code in the [`code/`](https://github.com/adityamparikh/solr-handbook/tree/main/code) directory is licensed separately under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) — appropriate for software, and consistent with the Apache-licensed Solr ecosystem it builds on. The full license texts live in `LICENSE` (book) and `code/LICENSE` (code) in the repository.
+Apache®, Apache Solr™, Apache Lucene™ and Apache ZooKeeper™ are trademarks of the [Apache Software Foundation](https://www.apache.org/). Elasticsearch, OpenSearch, Claude and the other product names are trademarks of their owners. They are used here only to name the products. This is an independent book. It is not an official Apache Solr publication, and none of these owners endorse it.
 
-Apache®, Apache Solr™, Apache Lucene™, and Apache ZooKeeper™ are trademarks of the [Apache Software Foundation](https://www.apache.org/). Elasticsearch is a trademark of Elasticsearch B.V. OpenSearch is a trademark of the OpenSearch Software Foundation. All other trademarks are property of their respective owners. Use of trademarks in this book is descriptive only and does not imply endorsement.
-
-- **Companion code:** <https://github.com/adityamparikh/solr-handbook/tree/main/code>
-- **Errata and discussion:** <https://github.com/adityamparikh/solr-handbook/issues>
-- **Author contact:** aditya.m.parikh@gmail.com
-
-ISBN: not yet assigned (pre-print edition).
+Found a mistake? Please [open an issue](https://github.com/adityamparikh/solr-handbook/issues) or write to aditya.m.parikh@gmail.com.

@@ -15,10 +15,10 @@ public final class CollapseSearch {
   private CollapseSearch() {}
 
   /** One representative per franchise — by default the best-rated one. */
+  // snippet:collapse
   public static SolrQuery collapseByFranchise(String userQuery) {
     SolrQuery q =
-        new SolrQuery(userQuery)
-            .setRequestHandler("/select")
+        new SolrQuery(UserInput.escape(userQuery))
             .addFilterQuery("{!collapse field=franchise_id max=rating nullPolicy=expand}")
             .setFields("id", "title", "rating", "franchise_id");
     q.set("defType", "edismax");
@@ -27,4 +27,5 @@ public final class CollapseSearch {
     q.set("expand.rows", "4");
     return q;
   }
+  // end:collapse
 }

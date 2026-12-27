@@ -14,13 +14,9 @@ public final class AtomicOp {
 
   private AtomicOp() {}
 
+  // snippet:ops
   public static Map<String, Object> set(Object v) {
     return Collections.singletonMap("set", v);
-  }
-
-  /** {@code set} to null removes the field. */
-  public static Map<String, Object> setNull() {
-    return Collections.singletonMap("set", null);
   }
 
   public static Map<String, Object> inc(Number delta) {
@@ -33,6 +29,12 @@ public final class AtomicOp {
 
   public static Map<String, Object> addDistinct(Object v) {
     return Map.of("add-distinct", v);
+  }
+  // end:ops
+
+  /** {@code set} to null removes the field. */
+  public static Map<String, Object> setNull() {
+    return Collections.singletonMap("set", null);
   }
 
   public static Map<String, Object> remove(Object v) {

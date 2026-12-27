@@ -17,3 +17,4 @@ chapters/*_files/
 
 /.quarto/
 **/*.quarto_ipynb
+__pycache__/

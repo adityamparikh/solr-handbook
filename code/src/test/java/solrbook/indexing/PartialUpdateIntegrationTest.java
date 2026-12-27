@@ -3,12 +3,13 @@
 package solrbook.indexing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.client.solrj.request.SolrQuery;
+import org.apache.solr.client.solrj.request.UpdateRequest;
 import org.apache.solr.common.SolrDocument;
 import org.apache.solr.common.SolrException;
 import org.apache.solr.common.SolrInputDocument;
@@ -94,12 +95,12 @@ class PartialUpdateIntegrationTest {
     SolrInputDocument doc = new SolrInputDocument();
     doc.addField("id", "BB-001");
     doc.addField("view_count", AtomicOp.inc(1));
-    solr.add(COLLECTION, doc);
+    addInPlace(doc);
 
     doc = new SolrInputDocument();
     doc.addField("id", "BB-001");
     doc.addField("popularity", AtomicOp.set(0.93f));
-    solr.add(COLLECTION, doc);
+    addInPlace(doc);
     solr.commit(COLLECTION);
 
     SolrDocument updated = fetch("BB-001");
@@ -113,6 +114,22 @@ class PartialUpdateIntegrationTest {
             COLLECTION,
             new SolrQuery("*:*").setRows(1).addSort("popularity", SolrQuery.ORDER.desc));
     assertEquals("BB-001", resp.getResults().get(0).getFieldValue("id"));
+  }
+
+  /** Solr rejects the update if it would have to fall back to a full reindex. */
+  private static void addInPlace(SolrInputDocument doc) throws Exception {
+    UpdateRequest req = new UpdateRequest();
+    req.add(doc);
+    req.setParam("update.partial.requireInPlace", "true");
+    req.process(solr, COLLECTION);
+  }
+
+  @Test
+  void requireInPlaceRejectsAFieldThatNeedsAFullReindex() {
+    SolrInputDocument doc = new SolrInputDocument();
+    doc.addField("id", "BB-001");
+    doc.addField("rating", AtomicOp.set(9.4f)); // rating is indexed and stored
+    org.junit.jupiter.api.Assertions.assertThrows(SolrException.class, () -> addInPlace(doc));
   }
 
   @Test
@@ -155,10 +172,34 @@ class PartialUpdateIntegrationTest {
 
   @Test
   void readModifyWriteWithRetrySucceeds() throws Exception {
-    assertTrue(OptimisticLocking.updateRatingWithRetry(solr, COLLECTION, "SUC-001", 9.1f, 3));
-    solr.commit(COLLECTION);
-    SolrDocument updated = fetch("SUC-001");
-    assertEquals(9.1f, ((Number) updated.getFieldValue("rating")).floatValue(), 1e-6);
-    assertNotEquals(null, updated.getFieldValue("_version_"));
+    AtomicInteger attempts = new AtomicInteger();
+    boolean updated =
+        OptimisticLocking.updateRatingWithRetry(
+            solr,
+            COLLECTION,
+            "SUC-001",
+            old -> {
+              // Another writer gets in between the read and the write, but only once.
+              if (attempts.incrementAndGet() == 1) {
+                writeRating("SUC-001", 5.0f);
+              }
+              return old + 1;
+            },
+            3);
+    assertTrue(updated);
+    assertEquals(2, attempts.get(), "the first attempt must lose and be retried");
+    // 5.0 + 1: the retry read the other writer's value instead of overwriting it.
+    assertEquals(6.0f, ((Number) fetch("SUC-001").getFieldValue("rating")).floatValue(), 1e-6);
+  }
+
+  private static void writeRating(String id, float rating) {
+    SolrInputDocument doc = new SolrInputDocument();
+    doc.addField("id", id);
+    doc.addField("rating", AtomicOp.set(rating));
+    try {
+      solr.add(COLLECTION, doc);
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
   }
 }

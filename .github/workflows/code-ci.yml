@@ -2,13 +2,16 @@ name: companion-code
 
 on:
   push:
-    branches: [main, "claude/**"]
     paths:
       - "code/**"
+      - "chapters/**"
+      - "tools/**"
       - ".github/workflows/code-ci.yml"
   pull_request:
     paths:
       - "code/**"
+      - "chapters/**"
+      - "tools/**"
       - ".github/workflows/code-ci.yml"
   workflow_dispatch:
 
@@ -27,6 +30,10 @@ jobs:
           java-version: "21"
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Check that the printed snippets match the code
+        working-directory: .
+        run: python3 tools/snippets.py --check
 
       - name: Build and run unit tests
         run: ./gradlew build

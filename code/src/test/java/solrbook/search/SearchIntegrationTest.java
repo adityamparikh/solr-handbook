@@ -49,6 +49,7 @@ class SearchIntegrationTest {
             SolrTestHarness.SHOWS,
             EdismaxSearch.showsQuery(
                 "drama", "platforms:Netflix", "release_year:[2015 TO 2026]"));
+    assertTrue(resp.getResults().getNumFound() > 0, "the filters must leave something to check");
     for (var doc : resp.getResults()) {
       String id = (String) doc.getFieldValue("id");
       Show show =
@@ -56,6 +57,20 @@ class SearchIntegrationTest {
       assertTrue(show.platforms().contains("Netflix"), id);
       assertTrue(show.releaseYear() >= 2015, id);
     }
+  }
+
+  @Test
+  void jsonFacetsCountOnlyTheMatchingShows() throws Exception {
+    QueryResponse resp =
+        FacetSearch.platformAndYearFacets("crime").process(solr, SolrTestHarness.SHOWS);
+    long found = resp.getResults().getNumFound();
+    assertTrue(found > 0 && found < SeedCatalog.shows().size(), "matches: " + found);
+    long counted =
+        resp.getJsonFacetingResponse().getBucketBasedFacets("genres").getBuckets().stream()
+            .filter(b -> b.getVal().equals("crime"))
+            .mapToLong(BucketJsonFacet::getCount)
+            .sum();
+    assertTrue(counted > 0 && counted <= found, "crime: " + counted);
   }
 
   @Test

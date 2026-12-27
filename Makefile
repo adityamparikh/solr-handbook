@@ -1,4 +1,4 @@
-# Apache Solr: A Practical Engineering Handbook — build targets
+# The Apache Solr Handbook — build targets
 #
 # Quick reference:
 #   make            same as `make all`  — render HTML + PDF + EPUB to _book/
@@ -11,8 +11,7 @@
 #   make doctor     Verify quarto + xelatex toolchain
 #
 # Prereqs: Quarto >= 1.5, a TeX distribution with xelatex (BasicTeX or full MacTeX),
-# and the `fira-code`, `tex-gyre-pagella`, and `tex-gyre-heros` fonts available
-# to xelatex.
+# and the TeX Gyre and DejaVu fonts, which `make install` adds.
 #
 # IMPORTANT: per-format targets are destructive to other formats.
 # `make html`, `make pdf`, and `make epub` each clean _book/ before rendering
@@ -28,7 +27,7 @@ export PATH := $(HOME)/.local/quarto/bin:$(TLBIN):$(PATH)
 
 QUARTO_VERSION ?= 1.9.37
 
-.PHONY: all html pdf epub preview clean install install-quarto install-tex install-fonts doctor
+.PHONY: all html pdf epub preview figures snippets clean install install-quarto install-tex install-fonts doctor
 
 # Render every format declared in _quarto.yml — html + pdf + epub.
 all:
@@ -45,6 +44,14 @@ epub:
 
 preview:
 	$(QUARTO) preview --to html
+
+# Redraw the illustrations (SVG + PDF) from figures/chNN.py.
+figures:
+	SOURCE_DATE_EPOCH=1767225600 python3 figures/build.py
+
+# Copy the tested code from code/ into the chapters.
+snippets:
+	python3 tools/snippets.py
 
 clean:
 	rm -rf _book/ .quarto/
@@ -79,7 +86,7 @@ install-tex:
 	  echo "TinyTeX already installed at $(TLBIN)"; \
 	fi
 	@$(TLBIN)/tlmgr install \
-	  tex-gyre tex-gyre-math microtype fvextra xurl koma-script \
+	  tex-gyre tex-gyre-math dejavu microtype fvextra xurl koma-script \
 	  collection-fontsrecommended collection-fontsextra biber biblatex 2>&1 | tail -3
 
 # Expose TeX Gyre OTFs to macOS so they're visible to any system app (Pages,
@@ -99,6 +106,3 @@ doctor:
 	@echo
 	@echo "tlmgr:"
 	@$(TLBIN)/tlmgr --version 2>/dev/null | head -1 || echo "  NOT FOUND"
-	@echo
-	@echo "Mermaid CLI (optional):"
-	@command -v mmdc >/dev/null && mmdc --version || echo "  NOT FOUND (optional)"

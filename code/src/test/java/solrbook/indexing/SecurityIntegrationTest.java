@@ -76,7 +76,8 @@ class SecurityIntegrationTest {
   static void setUp() throws Exception {
     container =
         new SolrContainer(DockerImageName.parse(solrbook.support.SolrTestHarness.IMAGE))
-            .withCollection(COLLECTION);
+            .withCollection(COLLECTION)
+            .withCreateContainerCmdModifier(cmd -> cmd.withCmd("--host", "localhost"));
     container.start();
     String baseUrl = "http://" + container.getHost() + ":" + container.getSolrPort() + "/solr";
 

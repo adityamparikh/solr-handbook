@@ -22,11 +22,13 @@ public final class AliasSwap {
         .process(client);
   }
 
+  // snippet:alias
   /** Idempotent: CREATEALIAS replaces the alias-to-collection mapping if the alias exists. */
   public static void pointAliasAt(SolrClient client, String alias, String collection)
       throws Exception {
     CollectionAdminRequest.createAlias(alias, collection).process(client);
   }
+  // end:alias
 
   public static void deleteAlias(SolrClient client, String alias) throws Exception {
     CollectionAdminRequest.deleteAlias(alias).process(client);

@@ -1,130 +1,82 @@
 # Indexing
 
-> **What this chapter covers and why it matters.** Indexing is where most production search problems are actually born — bad schemas, bad analysis chains, bad partial-update strategies, and risky reindexing patterns cause most of the relevance and performance fires you will fight. This chapter starts with the user-facing unit of data in Solr (the collection), then walks through schema design, field types, analyzers, SolrJ bulk indexing, the three flavors of partial update (full replace, atomic, in-place), zero-downtime reindexing patterns, and the commit model.
+> **In this chapter.** Designing a schema, turning text into searchable terms, loading data from Java, updating it cheaply, and rebuilding an index without downtime. Most relevance and performance problems start here.
 >
-> **Prerequisites:** Chapter 1 — specifically §1.3 (the five data structures) and §1.4 (which structure each query type reads). You will not get the field-property tradeoffs without it.
+> **You need:** Chapter 1, especially the five data structures in §1.4.
 >
-> **You will learn:** How to design a Solr schema that you won't regret in six months, how the analyzer chain transforms text at index and query time, how to index from Java with SolrJ at production throughput, how to test against a real Solr with Testcontainers, when to use atomic vs. in-place updates and the trap of silently falling back, how to do zero-downtime reindexes with collection aliases, and how to think about commits.
+> **Don't skip:** §2.8 on partial updates, which are often misunderstood, and §2.9 on reindexing.
 >
-> **What you should not skip:** §2.8 (partial updates — the single most misunderstood topic in production Solr) and §2.9 (reindexing — when you must, when you don't, and how).
->
-> **Companion code:** every pattern in this chapter — the seed catalog, the Schema API setup, bulk indexing, atomic/in-place updates, optimistic concurrency, the cursorMark reindexer, and the alias swap — is runnable and Testcontainers-tested in [`code/src/main/java/solrbook/indexing/`](https://github.com/adityamparikh/solr-handbook/tree/main/code).
+> The Java in this chapter is copied from tested code in [the companion project](https://github.com/adityamparikh/solr-handbook/tree/main/code).
 
 ## 2.0 Running Solr locally
 
-Every example in this chapter assumes a Solr 10 server you can reach at `http://localhost:8983`. There are three reasonable ways to get one running on a developer laptop; pick the one that matches how you already work.
-
-### Install paths
-
-| Method | When to use | Command |
-|---|---|---|
-| **Docker** | You want a repeatable, isolated runtime — the default recommendation. | `docker run -p 8983:8983 solr:10.0.0`, then `docker exec <container> solr create -c shows` |
-| **Homebrew (macOS)** | You want Solr managed alongside your other dev tools. | `brew install solr && brew services start solr` — note the brew service starts Solr in *standalone* mode (`--user-managed`), so the SolrCloud examples in this book need `bin/solr start` instead |
-| **Archive** | You want to read the on-disk layout, edit `solr.in.sh`, or run on Linux without Docker. | Download from [solr.apache.org/downloads](https://solr.apache.org/downloads.html), then `bin/solr start` (SolrCloud is the default in Solr 10) |
-
-: Three install paths for a local Solr 10 server — Docker, Homebrew, and the binary archive — and when each one fits. {#tbl-02-install-paths}
-
-The Docker image defaults to `SOLR_HOME=/var/solr/data`; the tarball archive defaults to `server/solr` (the systemd service install uses `/var/solr/data`). Homebrew uses `/opt/homebrew/var/lib/solr` on Apple Silicon. Know where it is — when an integration test misbehaves, the on-disk index is the source of truth. (The Docker image's `solr-precreate` helper still exists, but it starts Solr in *standalone* mode — not what this book's SolrCloud examples assume.)
-
-### Starting Solr
-
-In Solr 10, `bin/solr start` defaults to SolrCloud mode with an embedded ZooKeeper on port 9983 — perfect for development. Verify the cluster is up:
+Docker is the quickest way to get a server at `http://localhost:8983`:
 
 ```bash
-curl -s http://localhost:8983/solr/admin/info/system | jq .lucene.solr-spec-version
-# → "10.0.0"
+docker run -d --name solr -p 8983:8983 solr:10.1.0
+docker exec solr solr create -c shows
+curl -s http://localhost:8983/solr/admin/info/system | jq '.lucene["solr-spec-version"]'
+# → "10.1.0"
 ```
 
-If that doesn't return `10.0.0`, check `solr-8983-console.log` in the logs directory (`SOLR_LOGS_DIR` — `server/logs` for the archive, `/var/solr/logs` in Docker). For multi-node tests, the [Testcontainers pattern in §2.7](#integration-testing-with-testcontainers) is usually simpler than running multiple `bin/solr` processes by hand.
+Solr 10 starts in SolrCloud mode with a small built-in ZooKeeper, which is all you need for development. Other ways to install it are in the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/installing-solr.html).
 
 ### A tour of the admin UI
 
-Solr ships with a web admin console at `http://localhost:8983/solr/`. You don't *need* it — every action it exposes is also a REST call — but in development it shortens many feedback loops. When you first land on the URL you get the Dashboard:
+Solr has a web console at `http://localhost:8983/solr/`. Everything it does is also available over HTTP, but four pages save a lot of time.
 
-![The Solr admin Dashboard — versions, JVM args, system memory, and the security warning that appears on a development node.](figures/02-admin-ui/01-landing.png){#fig-02-admin-dashboard}
+**Dashboard** shows the version, memory and any security warnings.
 
-The tabs you'll actually use:
+![The Dashboard.](figures/02-admin-ui/01-landing.png){#fig-02-admin-dashboard fig-alt="The Solr admin Dashboard with version numbers, JVM arguments and memory use, and a warning that security is not enabled."}
 
-- **Cloud** — A live view of the cluster: nodes, collections, shards, replica states, and ZooKeeper contents. The Graph sub-view (@fig-02-admin-cloud-graph) is the fastest way to spot a replica stuck in `recovering` or `down`, and the Nodes sub-view exposes per-node CPU, heap, disk, and request rate.
+**Cloud → Graph** is the first page to open when something is wrong with the cluster.
 
-![Cloud → Graph: one row per collection, expanded out to shards and replicas, colour-coded by leader / active / recovering / down state. The first thing to look at when something's wrong with the cluster.](figures/02-admin-ui/03-cloud-graph.png){#fig-02-admin-cloud-graph}
+![Cloud → Graph, just after a node was restarted. Its three replicas are down (orange). The other node leads every shard (black dots).](figures/02-admin-ui/03-cloud-graph.png){#fig-02-admin-cloud-graph fig-alt="A tree from each collection to its shards and replicas. Three replicas on port 8985 are orange, and the replicas on port 8984 are leaders."}
 
-- **Collections** — Create, delete, reload, and inspect collections. A form-driven UI over the Collections API (covered in §4.7).
-- **Collection selector (left sidebar)** — Pick a collection (`shows`) and several per-collection tools open up:
-  - **Schema** — Browse field definitions and field types, add new fields, see which `dynamicField` rule matched a given field. Editing here writes through the Schema API into `managed-schema.xml`.
-  - **Query** — Run an ad-hoc `/select` request with `q`, `fq`, `fl`, `sort`, faceting, and debug (@fig-02-admin-query). The form translates to the URL shown above the result; copy that URL when you want to script the same query.
+**Query** builds a request from a form and shows you the URL, ready to copy into a script.
 
-![The Query form for the `shows` collection: separate inputs for `q`, `q.op`, `fq`, `sort`, `start` / `rows`, `fl`, `df`, `wt`, `defType`, plus checkboxes for `hl`, `facet`, `spatial`, `spellcheck`, and `debugQuery`. The generated URL appears above the result pane.](figures/02-admin-ui/07-query.png){#fig-02-admin-query}
+![The Query page for the `shows` collection.](figures/02-admin-ui/07-query.png){#fig-02-admin-query fig-alt="The query form with fields for q, fq, sort and more. The request URL and the JSON response appear beside it."}
 
-  - **Analysis** — Type a value and see exactly which tokens come out of the index analyzer chain vs. the query analyzer chain (@fig-02-admin-analysis). We use this in §2.4 to walk through the `text_en` field.
+**Analysis** shows how text becomes terms, step by step. §2.4 uses it.
 
-![The Analysis tab with the §2.4 walkthrough input typed in. Pick a field name or type from the dropdown, click *Analyse Values*, and Solr renders the per-stage token output for both the index and query analyzer chains side by side.](figures/02-admin-ui/08-analysis.png){#fig-02-admin-analysis}
+![The Analysis page, with one row for each step.](figures/02-admin-ui/08-analysis.png){#fig-02-admin-analysis fig-alt="A title passing through each analysis step of the text_en field, with the resulting tokens on each row."}
 
-  - **Documents** — Add a single document via JSON, XML, or CSV. Handy for one-off testing.
+The [admin UI guide](https://solr.apache.org/guide/solr/latest/getting-started/solr-admin-ui.html) covers the rest.
 
-> **Production tip — don't expose the admin UI to the public internet.** It's a development tool. In production, fence it off with a reverse proxy that requires authentication, or turn it off entirely by uncommenting `SOLR_UI_ENABLED=false` in `solr.in.sh` (SOLR-14014; the companion `SOLR_UI_EXPERIMENTAL_ENABLED` switch controls only the new experimental UI that Solr 10 ships alongside the classic one). Note also that Solr binds to the **loopback interface** (`127.0.0.1`) by default — `SOLR_HOST_BIND` / `-Dsolr.host.bind` is what opens it up, and you should widen it no further than your application subnet. The production observability stack lives in §4.14, and cluster-wide authentication in §4.13.
+> **Production tip: keep the admin UI private.** Solr listens only on the local machine by default. If you open it up, open it to your application servers and no further, and turn on authentication (§4.13).
 
 ## 2.1 What is a collection?
 
-A **collection** is Solr's user-facing unit of data. It is the thing you create, index documents into, query against, alias, back up, and delete. Everything you do as an application developer happens with respect to some collection.
+A **collection** is a named set of documents that share a schema. You create it, index into it, query it and delete it. Shows are one collection. User reviews, with different fields and different queries, are another.
 
-The simplest accurate mental model: a collection is a **named, schema-bearing logical index**. "Products" is a collection. "User profiles" is a different collection. They have separate schemas, separate documents, and (almost always) separate query traffic.
-
-```{mermaid}
-%%| label: fig-02-collection-anatomy
-%%| fig-cap: "The collection-shard-replica hierarchy: one logical collection maps to multiple shards, each backed by several replica copies of a Lucene index on disk."
-flowchart LR
-    APP[Your app] -->|index, query, update| COLL[Collection 'shows'<br/>logical index]
-    COLL --> S1[Shard 1<br/>logical slice]
-    COLL --> S2[Shard 2<br/>logical slice]
-    S1 --> R1A[Replica<br/>Lucene index on disk]
-    S1 --> R1B[Replica<br/>Lucene index on disk]
-    S2 --> R2A[Replica<br/>Lucene index on disk]
-    S2 --> R2B[Replica<br/>Lucene index on disk]
-```
+![One collection, two shards, two replicas of each. Documents are divided between shards and copied between replicas.](figures/02-indexing/collection-anatomy){#fig-02-collection-anatomy fig-alt="The app talks to one collection called shows. Inside, documents are split across two shards, and each shard is copied to two replicas."}
 
 ### What a collection is made of
 
-A collection has four configured pieces:
+Four things define a collection:
 
-1. **A schema.** The field definitions covered in §2.2. The schema lives in a configset.
-2. **A configset.** A bundle of files — `managed-schema.xml`, `solrconfig.xml`, `synonyms.txt`, stopword files — stored in ZooKeeper, shared across the collection's replicas. Configsets can be shared across collections.
-3. **A number of shards.** A shard is a logical horizontal slice of the collection; each document lives in exactly one shard, decided at index time by a router (default: a hash of the document's `id`). At small scale you have one shard. At large scale you have many.
-4. **A number of replicas per shard.** A replica is a physical copy of a shard's data, hosted on some Solr node. Multiple replicas exist for fault tolerance and read throughput. Each replica is, under the hood, a single self-contained Lucene index — the kind we walked through in Chapter 1.
+- **A schema:** the fields and how each one is treated (§2.2).
+- **A configset:** the folder that holds the schema and other settings. Collections can share one.
+- **Shards:** slices of the data. Each document lives in exactly one.
+- **Replicas:** copies of a shard, kept on different servers. Each one is a complete Lucene index like the one in Chapter 1.
 
-The chain is therefore: **collection → shards → replicas → Lucene index**. The collection is the only level you have to think about for routine work; shards and replicas only enter the picture once you scale, and that's Chapter 4's job.
+You mostly work with the collection. Shards and replicas matter once you scale, in Chapter 4.
 
 ### What's in a configset
 
-The configset is the bundle of files that defines how a collection behaves. The same configset can back many collections, and in SolrCloud it lives in ZooKeeper under `/configs/<name>/`. The files you'll touch in this chapter:
+A configset lives in ZooKeeper. This chapter edits three of its files: `managed-schema.xml` for fields, `solrconfig.xml` for settings such as commits and caches, and `synonyms.txt`. §4.8 shows how to upload and version them.
 
-| File | Purpose |
-|---|---|
-| `managed-schema.xml` | Field definitions, field types, `copyField`, `dynamicField`. Edited via the Schema API or admin UI (§2.2). |
-| `solrconfig.xml` | Runtime tuning: request handlers, caches, the commit policy (§2.10), update-processor chain. |
-| `synonyms.txt` | Synonym rules consumed by `SynonymGraphFilterFactory` (§2.4). Reload the collection after changing. |
-| `stopwords.txt`, `protwords.txt` | Stopwords removed by `StopFilter` (§2.4); protected words kept verbatim by stemmers. |
-| `lang/*.txt` | Per-language stopword and stemmer-exception files referenced by language-specific analyzers. |
+> **Production tip: shared configsets share edits.** If two collections use the same configset, a schema change made through one applies to both. Give each collection its own unless you want them tied together.
 
-: The files that live in a SolrCloud configset, what they configure, and the section of this chapter where you'll touch each one. {#tbl-02-configset-files}
+### Collection, replica, core
 
-Configset *management* — uploading with `bin/solr zk upconfig` or the [ConfigSets API](https://solr.apache.org/guide/solr/latest/configuration-guide/configsets-api.html), sharing across environments, versioning — is a SolrCloud topic and lives in §4.8.
-
-> **Production tip — shared configsets share schema edits.** If you create a collection *without* naming a configset, Solr copies `_default` into a fresh per-collection configset. If you explicitly bind several collections to the *same* configset (including `_default` itself), every Schema API change you make through one collection applies to all of them — and a second "create the same fields" setup script fails with "field already exists". Bind collections to a shared configset only when you *want* them schema-locked together; otherwise give each collection its own.
-
-### Cores vs replicas vs collections
-
-A reliable source of confusion. Three terms, distinct levels:
-
-- **Collection** — the logical thing your application talks to.
-- **Replica** — one copy of one shard of a collection, living on one node.
-- **Core** — the runtime container inside a Solr node that hosts one Lucene index. Each replica *is* a core on disk. The term is a holdover from Solr's pre-SolrCloud "standalone" days, when you ran cores directly without the collection abstraction.
-
-In SolrCloud you create *collections* (which creates cores under the hood); in standalone mode you create *cores* directly. Solr 10 defaults to SolrCloud, so collections are what you'll work with.
+- **Collection:** what your application talks to.
+- **Replica:** one copy of one shard, on one server.
+- **Core:** the running index inside a server. Every replica is a core. You will see the word in logs and in the admin UI.
 
 ### A minimal collection
 
-In SolrCloud, you create a collection via the Collections API. From SolrJ:
+From Java:
 
 ```java
 import org.apache.solr.client.solrj.request.CollectionAdminRequest;
@@ -134,97 +86,53 @@ CollectionAdminRequest.createCollection("shows", "shows_config", 2, 2)
 // args: collection name, configset name, numShards, numReplicas-per-shard
 ```
 
-That command tells Solr: "create a collection called `shows`, use the `shows_config` configset (which must already exist in ZooKeeper), split it across 2 shards, and put 2 replicas of each shard somewhere in the cluster." Solr handles placement.
-
-Equivalently from `bin/solr`:
+This splits `shows` across 2 shards with 2 copies of each, and Solr decides where to put them. From the command line:
 
 ```bash
 bin/solr create -c shows -n shows_config --shards 2 --replication-factor 2
 ```
 
-Watch the flags — Solr 10's CLI renamed several of them and the short forms are not the ones muscle memory expects:
+`-n` names a configset already in ZooKeeper, and `-d` uploads one from a folder. Mixing them up is the usual mistake. The other flags are in the [command reference](https://solr.apache.org/guide/solr/latest/deployment-guide/solr-control-script-reference.html).
 
-| Flag | Long form | Meaning |
-|---|---|---|
-| `-c` | `--name` | Collection (or core) name |
-| `-n` | `--conf-name` | Name of an **existing** configset in ZooKeeper — this is what the command above uses |
-| `-d` | `--conf-dir` | A **local directory** to upload as a new configset (or one of the bundled configsets, e.g. `_default`) |
-| `-sh` | `--shards` | Number of shards |
-| `-rf` | `--replication-factor` | Replicas per shard |
-| `-s` | `--solr-url` | Base Solr URL — **not** shards |
+For development, 1 shard and 1 replica is fine. A sensible start in production is 1 shard with 3 replicas.
 
-: The `bin/solr create` flags in Solr 10 and their short forms. `-n` reuses a configset already in ZooKeeper; `-d` uploads one from disk. {#tbl-02-create-flags}
+### One collection or many?
 
-Mixing up `-n` and `-d` is the common trip-up: `-d shows_config` looks like "use the `shows_config` configset" but actually means "upload the local directory `shows_config`", and fails if no such directory exists under the Solr install.
+**Use separate collections when** the fields differ, you never search across them, or the data has a different lifetime or needs separate access control.
 
-For a single-node dev cluster, `numShards=1` and `numReplicas=1` is fine. Production starts at 1 shard × 3 replicas for fault tolerance, and grows from there based on data size and traffic.
+**Use one collection with a field to tell documents apart when** the fields are the same, you search across all of them, or there would be hundreds of collections. One collection per user is almost never right.
 
-### When to use one collection vs. many
-
-The single most common collection-design question: *should I put this in its own collection or use a field to distinguish it?*
-
-**Use separate collections when:**
-
-- The schemas would meaningfully differ (different field types, different analyzer chains, different language). Shows and user reviews almost always belong in separate collections.
-- The query patterns are completely disjoint and you never join across them.
-- The retention or lifecycle differs — daily playback events in time-routed collections, shows in a long-lived one.
-- The security posture differs (one tenant's data must be physically isolatable).
-
-**Use one collection with a discriminator field when:**
-
-- The schemas are the same.
-- You frequently query across the partitions ("show me all titles available on any platform in this region").
-- The cardinality is high (one collection per user is almost never right; one collection per regional catalog sometimes is).
-
-A pragmatic default: **start with one collection per "kind of thing" in your domain**, and handle the *environment* dimension with separate Solr clusters (dev / stage / prod) rather than env-suffixed collection names. The collection name stays `shows` in every environment; the parameter that changes is the cluster URL or ZooKeeper ensemble your client points at. Keeping the name stable means configset references, client code, dashboards, and reindex tooling don't have to be parameterised per environment, and it removes a class of "wrong collection in this env" mistakes. Reach for the discriminator-field pattern when one-collection-per-thing would explode collection count beyond a few dozen.
-
-### What you can do without thinking about shards or replicas
-
-For the rest of Chapter 2, you can treat a collection as a single logical index. Everything we cover — schema design, analyzers, indexing, partial updates, reindexing, commits — works the same whether the collection has 1 shard or 50, 1 replica or 6. The distributed plumbing only becomes relevant in Chapter 4.
+Start with one collection per kind of thing. Use separate clusters for development and production, and keep the collection name the same in both.
 
 ## 2.2 Schema: the contract between your data and your index
 
-A Solr collection has a **schema** that declares fields (`name`, `type`, properties) and field types (`text_general`, `pdate`, `pint`, etc.). Schemas come in two flavors:
+The schema lists the fields and their types. You edit it through the Schema API or the admin UI, and Solr stores it as `managed-schema.xml`.
 
-- **Managed schema** (default since Solr 6, the only sensible choice today): edited via the Schema REST API or Admin UI; stored as `managed-schema.xml` in the configSet in ZooKeeper.
-- **Classic `schema.xml`**: hand-edited file. Still legal but discouraged.
-- **Schemaless mode**: fields are auto-created from the first document indexed. Convenient for prototyping; *avoid in production* because field type guessing produces surprises (e.g., `"01234"` becomes a number and loses its leading zero).
+> **Production tip: turn off schemaless mode.** Solr can guess field types from the first document it sees. It guesses wrong in ways that hurt later: `"01234"` becomes a number and loses its zero. Define every field yourself.
 
-> **Production tip.** Start in managed-schema mode with schemaless **disabled**. Define every field deliberately. Schema drift is a real ops headache; making field creation explicit prevents it.
-
-```{mermaid}
-%%| label: fig-02-indexing-pipeline
-%%| fig-cap: "End-to-end indexing pipeline from source data through SolrJ, analysis, and the in-RAM buffer to soft-commit visibility and hard-commit durability on disk."
-flowchart LR
-    A[Source data] --> B[SolrJ client]
-    B --> C[UpdateRequestProcessor chain]
-    C --> D[Schema-driven<br/>field analysis]
-    D --> E[Analyzer chain<br/>tokens]
-    E --> F[In-RAM segment buffer]
-    F -- soft commit --> G[New IndexSearcher<br/>visible to queries]
-    F -- hard commit --> H[Flush segment to disk<br/>roll tlog]
-    H --> I[(.doc / .pos / .tim / .tip / .dvd / .fdt files)]
-```
+![The path of one document. It is not searchable until a soft commit, and not in a synced segment until a hard commit.](figures/02-indexing/indexing-pipeline){#fig-02-indexing-pipeline fig-alt="A document travels from the source system through SolrJ, the update chain and analysis into a memory buffer. A soft commit makes it visible and a hard commit makes the segment durable."}
 
 ### Document granularity
 
 Before you write a single field, decide what *one document* represents. For a shows catalog there are three reasonable answers:
 
-| Granularity | Each document is… | Query patterns it serves well | Cost |
-|---|---|---|---|
-| **Show** | A whole TV show or movie | "find a show like Stranger Things"; faceting by genre, platform, year; collapse by franchise | One row per show — small index, simple ranking. Episode-level signals must be aggregated upstream of Solr. |
-| **Episode** | A single episode | "find the episode where X happens"; per-episode descriptions and air dates | 10–100× more documents per show; show-level facets need a discriminator field or a roll-up query. |
-| **Show with nested episodes** | A show document with episode child documents | Both of the above, in a single query | Higher write amplification on updates; the nested-document feature (§2.8) is more expensive than the flat alternatives. |
+| One document is… | Good for | Cost |
+|---|---|---|
+| **A show** | Finding shows; counts by genre, platform and year | Small and simple. Episode data has to be summarized first. |
+| **An episode** | "Which episode has the scene where…" | Many more documents. Show-level counts get harder. |
+| **A show with nested episodes** | Both, in one query | Changing one episode rewrites the show and all its episodes. |
 
-: Three document-granularity choices for a shows catalog — show, episode, or show-with-nested-episodes — with the query patterns each one serves well and the cost each one imposes. {#tbl-02-doc-granularity}
+: Three ways to model a catalog, and what each one costs. {#tbl-02-doc-granularity}
 
-The pull is always toward finer granularity, because each new use case can be answered with a smaller, more specific document. The push back is that finer granularity multiplies your document count, your indexing throughput requirements, and the complexity of any query that has to aggregate back up.
+![The three choices for one season of *Stranger Things*. Each brown box is a separate document or block in the index.](figures/02-indexing/doc-granularity){#fig-02-doc-granularity fig-alt="Three ways to model a show: one document per show, one per episode, or a show document with episode documents nested inside."}
 
-A reasonable default: **pick the granularity that matches the unit your search result page renders.** If the result is a card showing a whole show, model a show as one document. If the result is an episode card, model an episode. Use nested documents only when the user genuinely needs *both* views from the same index and you've accepted the operational cost.
+**Match the document to one result on your search page.** If a result is a show, index shows. Nest only when users need both views from the same index.
 
-This decision is the hardest one to reverse cheaply. Changing field types or analyzer chains requires a reindex (§2.9); changing document granularity requires a reindex *and* a rewrite of every consuming query.
+Decide this carefully. Changing it later means reindexing everything and rewriting every query.
 
 ## 2.3 A concrete shows-catalog schema
+
+Here is the whole schema. The companion code builds the same fields through the Schema API, on top of Solr's default configset. If you use this file directly with the default `solrconfig.xml`, also keep the `text_general`, `booleans`, `plongs`, `pdoubles` and `pdates` types and the `_text_` field from the default schema, because that file refers to them.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -260,8 +168,7 @@ This decision is the hardest one to reverse cheaply. Changing field types or ana
     </analyzer>
   </fieldType>
 
-  <!-- Dense vector field for semantic search (384-dim sentence embeddings) -->
-  <!-- hnswM / hnswEfConstruction were named hnswMaxConnections / hnswBeamWidth in Solr 9.x -->
+  <!-- Vector field for semantic search (384-number sentence embeddings) -->
   <fieldType name="knn_vector_384" class="solr.DenseVectorField"
              vectorDimension="384" similarityFunction="cosine"
              knnAlgorithm="hnsw" hnswM="16" hnswEfConstruction="100"/>
@@ -271,31 +178,26 @@ This decision is the hardest one to reverse cheaply. Changing field types or ana
   <!-- Identity -->
   <field name="id"              type="string"  indexed="true"  stored="true"  required="true"/>
 
-  <!-- Title in English-analyzed form for relevance scoring, plus a string mirror
-       for exact sort/facet (filled via copyField below). -->
+  <!-- Title for searching, plus an exact copy for sorting and facets (see copyField below).
+       A copyField destination needs stored=false AND useDocValuesAsStored=false, or atomic
+       updates (§2.8.1) would add the copied values twice. -->
   <field name="title"           type="text_en" indexed="true"  stored="true"/>
-  <!-- copyField destination: stored=false AND useDocValuesAsStored=false, so atomic
-       updates (§2.8.1) don't reconstruct it twice — once from the copy, once from
-       docValues. StrField defaults useDocValuesAsStored to true; you must say no. -->
   <field name="title_str"       type="string"  indexed="true"  stored="false" docValues="true"
                                 useDocValuesAsStored="false"/>
 
-  <!-- Original title (non-English shows, e.g. "Squid Game" / "오징어 게임"). Stored
-       as a string so we can show it verbatim and facet on language groupings. -->
+  <!-- Original title, for shows that are not in English. -->
   <field name="original_title"  type="string"  indexed="true"  stored="true"  docValues="true"/>
   <field name="language"        type="string"  indexed="true"  stored="true"  docValues="true"/>
 
   <!-- Long synopsis. Analyzed for relevance and highlighting. -->
   <field name="description"     type="text_en" indexed="true"  stored="true"/>
 
-  <!-- Catalog facets. All multi-valued + docValues so the JSON Facet API (§3.3)
-       can aggregate them without an on-heap field cache. -->
+  <!-- Facet fields. docValues make counting fast (§3.3). -->
   <field name="genres"          type="string"  indexed="true"  stored="true"  docValues="true" multiValued="true"/>
   <field name="platforms"       type="string"  indexed="true"  stored="true"  docValues="true" multiValued="true"/>
   <field name="creator"         type="string"  indexed="true"  stored="true"  docValues="true" multiValued="true"/>
 
-  <!-- Cast: analyzed for searchability ("show me everything with Pedro Pascal")
-       AND a string mirror for facet/sort. -->
+  <!-- Cast: searchable text, plus an exact copy for facets. -->
   <field name="cast"            type="text_en" indexed="true"  stored="true"  multiValued="true"/>
   <field name="cast_str"        type="string"  indexed="true"  stored="false" docValues="true" multiValued="true"
                                 useDocValuesAsStored="false"/>
@@ -308,25 +210,23 @@ This decision is the hardest one to reverse cheaply. Changing field types or ana
   <field name="status"          type="string"  indexed="true"  stored="true"  docValues="true"/>
                                 <!-- "ongoing" | "ended" | "cancelled" | "limited" -->
   <field name="added_at"        type="pdate"   indexed="true"  stored="true"/>
+  <!-- Groups spin-offs with the original show (§3.9). -->
+  <field name="franchise_id"    type="string"  indexed="true"  stored="true"  docValues="true"/>
 
-  <!-- Hot counters / scores. These are the in-place-update targets (§2.8.2).
-       indexed=false stored=false docValues=true is what unlocks the in-place path. -->
+  <!-- Counters that change all the time. This exact shape allows in-place updates (§2.8.2). -->
   <field name="popularity"      type="pfloat"  indexed="false" stored="false" docValues="true" multiValued="false"/>
   <field name="view_count"      type="plong"   indexed="false" stored="false" docValues="true" multiValued="false"/>
 
   <!-- Dense vector for semantic similarity ("dark crime drama in Scandinavia"). -->
   <field name="embedding"       type="knn_vector_384" indexed="true" stored="true"/>
 
-  <!-- _version_ MUST be docValues=true (and indexed=false stored=false) for in-place
-       updates to work (§2.8.2). The older "indexed=true stored=true" shape predates
-       in-place updates and disables them silently. -->
+  <!-- In-place updates also need _version_ to have this shape. -->
   <field name="_version_"       type="plong"   indexed="false" stored="false" docValues="true"/>
   <field name="_root_"          type="string"  indexed="true"  stored="false" docValues="false"/>
 
   <uniqueKey>id</uniqueKey>
 
-  <!-- copyField: feed title and cast into both their string mirrors (for exact
-       facet/sort) and a catch-all text_all field (for default-q search). -->
+  <!-- Exact copies for sorting and facets, and one field that searches everything. -->
   <copyField source="title"          dest="title_str"  maxChars="256"/>
   <copyField source="cast"           dest="cast_str"/>
   <copyField source="title"          dest="text_all"/>
@@ -334,6 +234,7 @@ This decision is the hardest one to reverse cheaply. Changing field types or ana
   <copyField source="description"    dest="text_all"/>
   <copyField source="cast"           dest="text_all"/>
   <copyField source="creator"        dest="text_all"/>
+  <copyField source="genres"         dest="text_all"/>
 
   <field name="text_all" type="text_en" indexed="true" stored="false" multiValued="true"/>
 
@@ -345,11 +246,11 @@ This decision is the hardest one to reverse cheaply. Changing field types or ana
 </schema>
 ```
 
-### A canonical seed dataset
+### The seed catalog
 
-Every example in the rest of this book — every query, every facet, every signals row in Chapter 5 — draws from a small fixed set of shows. Pin this table in your head; it makes the examples concrete.
+The rest of the book uses these 30 shows, so the same titles keep coming back.
 
-| `id` | `title` | `platforms` | `genres` | `release_year` | `status` |
+| `id` | `title` | `platforms` | `genres` | Year | `status` |
 |---|---|---|---|---|---|
 | `ST-001` | Stranger Things | Netflix | sci-fi, horror, drama | 2016 | ongoing |
 | `BB-001` | Breaking Bad | Netflix | crime, drama, thriller | 2008 | ended |
@@ -382,116 +283,47 @@ Every example in the rest of this book — every query, every facet, every signa
 | `TO-001` | The Office (US) | Peacock | comedy, sitcom | 2005 | ended |
 | `FLG-001` | The Office (UK) | BritBox | comedy, sitcom | 2001 | ended |
 
-: The 30-show seed catalog every example in the rest of the book draws from, spanning 8 platforms, ~20 genres, mixed languages, and a mix of ongoing, ended, and cancelled status. {#tbl-02-seed-catalog}
+: The 30 shows used throughout the book. {#tbl-02-seed-catalog tbl-colwidths="[13,27,14,28,9,9]"}
 
-That's 30 shows across 8 platforms, ~20 distinct genres, English and non-English titles (`Shōgun`, `Squid Game`), running and ended status, and franchise relationships (`TM-001` and `AND-001` share the Star Wars universe as `franchise_id = "STAR-WARS"`, while `LK-001` is Marvel — `franchise_id = "MCU"`; both groupings are useful for the `relatedness()` aggregation in §5.5).
+Two pairs are there on purpose. The two versions of *The Office* test exact matching, and *The Mandalorian* and *Andor* share a `franchise_id` for grouping in §3.9.
 
-Some examples below will refer to these specific IDs. The two pairs `TO-001` / `FLG-001` (US vs. UK *Office*) and the `MH-001` / `BB-001` near-collisions on prefix `b*` are intentional — they let us demonstrate disambiguation, prefix-query cost, and editorial overrides (§5.6) on realistic data.
+### Which properties to turn on
 
-### Field properties decoded
+![Each property builds a different structure and allows a different use.](figures/02-indexing/field-properties){#fig-02-field-properties fig-alt="Three switches on a field. indexed builds terms and postings so the field can be searched. stored keeps the text so it can be returned. docValues builds a column so the field can be sorted and faceted."}
 
-| Property | What it does | Cost |
-|---|---|---|
-| `indexed=true` | Add to inverted index → field is searchable | Write throughput, disk |
-| `stored=true` | Keep verbatim copy → returnable in `fl` | Disk; large strings hurt |
-| `docValues=true` | Column-stride forward index → fast sort/facet/function queries | Disk |
-| `multiValued=true` | Field can hold many values per doc | Position gap inserted between values |
-| `required=true` | Doc rejected if field is missing | n/a |
+- **To search words:** a `text_*` type with `indexed` and `stored`.
+- **To filter, sort or facet on exact values:** a `string` field with `docValues`. Copy the text field into one if you need both.
+- **To filter or sort numbers and dates:** a point type (`pint`, `pfloat`, `pdate`) with `docValues`.
+- **To show it in results:** `stored`, or `docValues` for simple types.
 
-: The five schema field properties, what each one enables on a field, and the storage or write cost it adds. {#tbl-02-field-properties}
-
-**Rules of thumb you should internalize**:
-
-1. **Text you want to *search*** → `indexed=true`, `stored=true` (for highlighting), in a `text_*` field type.
-2. **Text you want to *sort, facet, or filter exactly*** → `string` field with `docValues=true`. Either separate the field, or `copyField` a tokenized version into a `string` mirror (`title` → `title_str`).
-3. **Numerics/dates you want to range-query and sort** → the `solr.*PointField` types with `docValues=true`.
-4. **Anything you ever return in `fl`** → `stored=true` *or* `useDocValuesAsStored=true` for primitive types.
-
-> **Production tip — `docValues` is almost always worth the disk.** Without it, sorting on a text field happens via on-heap field cache reconstruction; with it, sorting is a column read from mmap. Sort, facet, function-query, and grouping all collapse to docValues.
+> **Production tip: don't forget `docValues`.** With the schema version used here, faceting on a field without them returns empty counts and no error. Sorting fails with a 400. All the properties are in the [reference guide](https://solr.apache.org/guide/solr/latest/indexing-guide/field-type-definitions-and-properties.html).
 
 ## 2.4 Analyzers, tokenizers, filters
 
-A text field type has an **analyzer chain** at index time and (optionally) a different one at query time. The chain is:
+A text field runs every value through an **analyzer**: one tokenizer that splits the text, then filters that change or drop words. Here is `text_en` working on a title:
 
-`Tokenizer → Filter → Filter → ...`
+![The `text_en` chain applied to a title that gives every filter something to do.](figures/02-indexing/analyzer-chain){#fig-02-analyzer-chain fig-alt="The title The Crown's Strange Things passes through five analysis stages. Each stage changes something, and three terms come out."}
 
-For our `text_en` above, indexing the title `"Stranger Things Season 4"` flows:
+A search goes through the same steps, plus synonyms. A document matches when both ends produce the same term. `Strange Things` becomes `strang` and `thing`, so it shares only `thing` with *Stranger Things*.
 
-```{mermaid}
-%%| label: fig-02-analyzer-chain
-%%| fig-cap: "The text_en analyzer chain transforming 'Stranger Things Season 4' through tokenization, lower-casing, stop filtering, and Porter stemming."
-flowchart LR
-    A["Stranger Things Season 4"]
-    A --> B[StandardTokenizer]
-    B --> C["Stranger, Things, Season, 4"]
-    C --> D[EnglishPossessiveFilter]
-    D --> E["Stranger, Things, Season, 4"]
-    E --> F[LowerCaseFilter]
-    F --> G["stranger, things, season, 4"]
-    G --> H[StopFilter]
-    H --> I["stranger, things, season, 4"]
-    I --> J[SnowballPorter English]
-    J --> K["stranger, thing, season, 4"]
-```
+When a search doesn't find what you expect, paste both texts into the **Analysis** page (§2.0). It shows exactly which terms each side produced. You can call the same endpoint from a test, `/analysis/field?analysis.fieldtype=text_en&analysis.fieldvalue=…`, to catch accidental changes.
 
-A query for `Strange Things` goes through the same kind of pipeline (plus synonyms at query time) and reduces to `[strang, thing]`. Note: Porter stems `strange → strang` but leaves `stranger → stranger`. They do *not* collapse to the same root, which is one reason exact phrase matches are stronger signals than individual-token AND.
-
-> **Production tip — keep index and query analyzers symmetric, except for synonym expansion.** Doing synonym expansion at index time bakes the synonym set into the index and forces a reindex when you change `synonyms.txt`. Doing it at query time only requires reloading the collection. Use `SynonymGraphFilterFactory` (not the legacy `SynonymFilterFactory`) so multi-word synonyms compose correctly with phrase queries.
-
-### Testing analyzer chains with the Analysis form
-
-The fastest way to verify a chain does what you think it does is the admin UI's **Analysis** tab (introduced in the tour in §2.0). Pick the collection, pick a field name or field type, paste a value into the *Index Analyzer* box (and optionally a different value into the *Query Analyzer* box to compare), and click *Analyze Values*.
-
-For our `text_en` field, indexing `"Stranger Things, S4"` produces the following step-by-step breakdown — one row per stage in the chain:
-
-| Stage | Output tokens |
-|---|---|
-| `StandardTokenizer` | `Stranger`, `Things`, `S4` (comma dropped as punctuation) |
-| `EnglishPossessiveFilter` | `Stranger`, `Things`, `S4` (no change — no possessive) |
-| `LowerCaseFilter` | `stranger`, `things`, `s4` |
-| `StopFilter` | `stranger`, `things`, `s4` (none of these are stopwords) |
-| `SnowballPorter` (English) | `stranger`, `thing`, `s4` (Porter strips the plural `-s` from `things`) |
-
-: Step-by-step output of the `text_en` analyzer chain when indexing the string `"Stranger Things, S4"`, as seen in the admin UI Analysis tab. {#tbl-02-analysis-walkthrough}
-
-A query for `"Strange Things"` flows through the same chain (plus any query-time synonym expansion) and reduces to `[strang, thing]`. Both forms share `thing`, so documents will match on that token; the `strange/stranger` divergence is why the exact-phrase boost in §3.2 matters.
-
-When a search fails to return what you expect, the Analysis tab is the first place to look: it shows you what the index actually contains versus what your query actually produced, without having to read tokenized output from a `debug=true` parameter.
-
-> **Production tip — bookmark the Analysis endpoint.** The form posts to `/solr/<collection>/analysis/field?wt=json&analysis.fieldvalue=<input>&analysis.fieldtype=<type>`. Curl that endpoint from CI to assert an analyzer change actually produced the intended tokens — a 10-line regression test for the kind of schema drift that's painful to debug after the fact.
+> **Production tip: use the same analyzer on both sides, except for synonyms.** Expand synonyms only at query time. Then changing `synonyms.txt` needs a reload, not a reindex. Use `SynonymGraphFilterFactory`, placed after the lower-case filter, so multi-word synonyms work.
 
 ## 2.5 `copyField` and `dynamicField`
 
-- **`copyField`** routes a field's content into one or more additional fields *during indexing*. The classic use is a single `text_all` field that aggregates `title`, `description`, `cast`, `creator`, etc. (the schema above does this), so that a default `q=` searches everywhere. Another classic use is shadow `string` fields for sorting/faceting — note how `title` → `title_str` and `cast` → `cast_str` in our schema.
-- **`dynamicField`** matches by suffix/prefix wildcard. `*_s` means "any field whose name ends in `_s` is automatically a string". Useful for multi-tenant or rapidly-evolving data where you don't want to declare every field. Pattern: `network_region_s`, `imdb_id_s`, `last_aired_dt`.
+- **`copyField`** sends a value to extra fields as it is indexed. The schema uses it to give `title` an exact copy, `title_str`, and to collect everything searchable in `text_all`. It copies the original value, before any analysis.
+- **`dynamicField`** gives a type to any field whose name matches a pattern. With `*_s`, a new field called `region_s` is a string without being declared.
+
+![`copyField` sends one value to several fields, each analyzed for a different job.](figures/02-indexing/copy-field){#fig-02-copy-field fig-alt="One incoming title is copied into three fields: a stemmed field for search, a string field for sorting, and a catch-all field."}
 
 ## 2.6 SolrJ: indexing from Java
 
-For Solr 10, the Maven coordinates are:
-
-```xml
-<dependency>
-  <groupId>org.apache.solr</groupId>
-  <artifactId>solr-solrj</artifactId>
-  <version>10.0.0</version>
-</dependency>
-<!-- For Jetty-based clients (HttpJettySolrClient, ConcurrentUpdateJettySolrClient, etc. — also used by the default CloudSolrClient when Jetty is on the classpath) -->
-<dependency>
-  <groupId>org.apache.solr</groupId>
-  <artifactId>solr-solrj-jetty</artifactId>
-  <version>10.0.0</version>
-</dependency>
-```
-
-The Solr 10 reference guide states verbatim: *"If you want to use Jetty-based HTTP clients (HttpJettySolrClient, ConcurrentUpdateJettySolrClient, LBJettySolrClient, or CloudJettySolrClient), you need to add the maven dependency solr-solrj-jetty."* Alternatively, *"you can use HttpJdkSolrClient from the base solr-solrj artifact, which uses Java's built-in HTTP client and has no additional dependencies."* The Jetty split is the result of SOLR-17161, which landed in Solr 10.0; further artifacts include `solr-solrj-zookeeper` (only needed if you really must speak ZooKeeper from the client) and `solr-solrj-streaming` (Streaming Expressions, §5.2). Both were transitive dependencies of `solr-solrj` in 9.x and are opt-in in 10 — part of the long-running SolrJ modularization effort tracked under SOLR-15730.
-
-> **Solr 9 difference — SolrJ packaging and package names.** In Solr 9.x the Jetty clients lived inside `solr-solrj` itself, and the separate `solr-solrj-zookeeper`/`-streaming` modules came in transitively. Solr 10 moved the Jetty clients into `solr-solrj-jetty` (SOLR-17161) and made the other modules opt-in from a Maven-POM perspective. Two renames come with it: `Http2SolrClient` → `HttpJettySolrClient` and `ConcurrentUpdateHttp2SolrClient` → `ConcurrentUpdateJettySolrClient`, both now in `org.apache.solr.client.solrj.jetty` rather than `…solrj.impl` (SOLR-18005). Separately, `SolrQuery` moved from `org.apache.solr.client.solrj` to `org.apache.solr.client.solrj.request`. If you're upgrading a 9.x build script, expect to add `solr-solrj-jetty` (or switch to `HttpJdkSolrClient`), possibly `solr-solrj-zookeeper`, and to fix those imports.
-
-> **Production tip — Solr 10 SolrJ runs on Java 17.** Per the Solr 10 upgrade notes, the minimum Java version for the Solr 10 *server* is Java 21, while the minimum for *SolrJ* 10 is Java 17. Java 17 client applications can still talk to a Solr 10 cluster.
+Add `org.apache.solr:solr-solrj` at version 10.1.0. The Jetty-based clients used in tests are in `solr-solrj-jetty`. SolrJ needs Java 17, and the server needs Java 21. If you are coming from Solr 9, several classes and modules moved; Appendix A lists them.
 
 ### Connecting to SolrCloud
 
-In Solr 10, the recommended pattern is to connect via Solr node URLs, not directly to ZooKeeper. The ZooKeeper-hosts constructor on `CloudSolrClient.Builder` still compiles without a warning in 10.0.0 — its formal deprecation (SOLR-14070) is scheduled for **Solr 10.1** — but the guidance is already to give the client a list of Solr base URLs, and doing so also means you don't need the `solr-solrj-zookeeper` artifact on your classpath.
+Give the client a few Solr addresses. It finds the rest of the cluster by itself and sends each document straight to the right shard.
 
 ```java
 import org.apache.solr.client.solrj.SolrClient;
@@ -507,9 +339,7 @@ public class SolrFactory {
             "http://solr-1.solr-headless.solr.svc.cluster.local:8983/solr",
             "http://solr-2.solr-headless.solr.svc.cluster.local:8983/solr"
         );
-        // Timeouts live on the internal HTTP client's builder, not on
-        // CloudSolrClient.Builder itself. Use withHttpClientBuilder — the older
-        // withInternalClientBuilder is @Deprecated(since = "9.10") and just delegates.
+        // Timeouts belong to the inner HTTP client.
         return new CloudSolrClient.Builder(solrUrls)
             .withDefaultCollection("shows")
             .withHttpClientBuilder(new HttpJdkSolrClient.Builder()
@@ -520,11 +350,7 @@ public class SolrFactory {
 }
 ```
 
-Hold the client as a long-lived singleton in your application — it's thread-safe and expensive to construct. Close it on shutdown.
-
-> **Solr 9 difference — ZooKeeper host constructor.** In Solr 9.x, `new CloudSolrClient.Builder(zkHosts, Optional.of(chroot))` was the common idiom: the client connected directly to ZooKeeper. It still works in Solr 10.0 and is not yet annotated `@Deprecated` — that lands in 10.1 (SOLR-14070), with removal unlikely before Solr 11 — but the recommendation is to pass Solr base URLs as shown above (the client discovers the cluster via the Solr nodes themselves). If you absolutely must speak ZK from the client, add `solr-solrj-zookeeper` and use the ZK-host constructor — but the URL-list form is the future and is what works in production without the extra dependency.
->
-> Also in Solr 10, the `Major Changes` page notes: *"CloudHttp2SolrClient.Builder has moved to CloudSolrClient; users should generally have no need to refer to CloudHttp2SolrClient or any class/member with 'http2' in it. The builder will check if Jetty HttpClient is available and use that, otherwise fallback on a JDK based HttpClient."* For new code in Solr 10, prefer `CloudSolrClient.Builder` directly. The `CloudHttp2SolrClient` symbol still exists for source compatibility but is effectively an alias.
+Create one client and keep it for the life of the application. It is thread-safe and expensive to build.
 
 ### Indexing a single document
 
@@ -549,93 +375,47 @@ doc.addField("seasons",         4);
 doc.addField("rating",          8.7f);
 doc.addField("status",          "ongoing");
 doc.addField("added_at",        java.time.Instant.now().toString());
-doc.addField("embedding",       List.of(0.012f, -0.183f, /* ... 384 dims ... */ 0.044f));
-// popularity and view_count are in-place-updated by the signals pipeline (Chapter 5);
-// don't set them at initial-index time.
+doc.addField("embedding",       vector); // a List<Float> with 384 numbers (§3.6)
+// popularity and view_count are updated separately (§2.8.2).
 
 client.add("shows", doc);
-client.commit("shows"); // For demos only; see commit-strategies section.
+client.commit("shows"); // fine in a demo; see §2.10 for real systems
 ```
 
 ### Bulk indexing throughput
 
-For real ingestion pipelines do **not** call `client.add(doc)` in a loop per document. Two patterns dominate:
+Don't send documents one at a time. Send them in batches of about a thousand:
 
-1. **Batched `add(Collection<SolrInputDocument>)` on `CloudSolrClient`** — gives you back-pressure and exceptions.
-2. **`ConcurrentUpdateJettySolrClient`** (Solr 10) — fire-and-forget with internal queues and parallel HTTP. Highest throughput; you must implement an error handler because exceptions surface asynchronously.
-
+<!-- snippet: ShowIndexer.java#batch -->
 ```java
-import org.apache.solr.client.solrj.jetty.ConcurrentUpdateJettySolrClient;
-import org.apache.solr.client.solrj.jetty.HttpJettySolrClient;
-
-// The Jetty clients live in the org.apache.solr.client.solrj.jetty package
-// (solr-solrj-jetty module), and the builder takes the HTTP client to send
-// through; `true` closes that client when the concurrent client closes.
-ConcurrentUpdateJettySolrClient.Builder builder =
-    new ConcurrentUpdateJettySolrClient.Builder(
-            "http://solr-0:8983/solr/shows",
-            new HttpJettySolrClient.Builder().build(),
-            true);
-builder.withQueueSize(10_000).withThreadCount(8);
-
-try (ConcurrentUpdateJettySolrClient client = builder.build()) {
-
-    List<SolrInputDocument> batch = new ArrayList<>(1_000);
-    for (Show s : shows) {
-        batch.add(toSolrDoc(s));
-        if (batch.size() == 1_000) {
-            client.add(batch);
-            batch.clear();
-        }
+/** Batched indexing through any SolrClient. Returns the number of documents sent. */
+public static int indexShows(SolrClient client, String collection, Collection<Show> shows)
+    throws Exception {
+  List<SolrInputDocument> batch = new ArrayList<>(DEFAULT_BATCH_SIZE);
+  int sent = 0;
+  for (Show s : shows) {
+    batch.add(s.toSolrDoc());
+    if (batch.size() == DEFAULT_BATCH_SIZE) {
+      client.add(collection, batch);
+      sent += batch.size();
+      batch.clear();
     }
-    if (!batch.isEmpty()) client.add(batch);
-    client.blockUntilFinished(); // wait for the internal queue to drain
+  }
+  if (!batch.isEmpty()) {
+    client.add(collection, batch);
+    sent += batch.size();
+  }
+  return sent;
 }
 ```
 
-> **Solr 9 difference — `ConcurrentUpdateHttp2SolrClient`.** In Solr 9.x, the equivalent class was `ConcurrentUpdateHttp2SolrClient` (note the `Http2` in the name). Solr 10 (SOLR-18005) refactored this: the old class was made abstract and renamed `ConcurrentUpdateBaseSolrClient`, with `ConcurrentUpdateJettySolrClient` added as the new Jetty-backed concrete implementation. If you're upgrading from 9, replace the symbol name; the API surface is essentially the same.
+With `CloudSolrClient`, this is the right default: errors come back as exceptions, and a slow cluster slows your indexer down instead of being flooded.
 
-For the typical case (a Java service indexing through SolrCloud) prefer `CloudSolrClient` batches — it routes documents to the correct shard leader directly, avoiding the inter-node hop that `ConcurrentUpdateJettySolrClient` against a single endpoint introduces.
-
-> **Production tip — set `withQueueSize` deliberately.** Too small and threads stall on the bounded queue. Too large and a node failure leaves thousands of in-flight docs to recover. 5k–20k is a typical sweet spot. Monitor update-handler add rates via `/admin/metrics` (OpenTelemetry/Prometheus snake_case naming in Solr 10; the Dropwizard-era key was `UPDATE.updateHandler.adds`).
-
-### Atomic and partial updates: a teaser
-
-SolrJ also supports **atomic updates** — modify a single field without resending the whole document — and **in-place updates**, which skip reindexing entirely. These are important enough to deserve their own section: see §2.8 below.
+`ConcurrentUpdateJettySolrClient` can go faster by queueing documents and sending them from several threads. Be careful with it. By default it only logs a rejected document, and your code never finds out. Override its error handler before using it for data you care about.
 
 ## 2.7 Integration testing with Testcontainers
 
-### What it is
-
-[Testcontainers](https://testcontainers.com) is a Java library that spins up real Docker containers inside your JUnit or TestNG tests and tears them down automatically when the test suite finishes. The `solr` module provides a `SolrContainer` that starts the official `solr` Docker image, exposes the Solr port, and lets you connect with the same `SolrClient` you use in production.
-
-> **Why not an embedded Solr?** There is no supported embedded Solr in Solr 10. The old `EmbeddedSolrServer` still exists (Solr's own test framework uses it), but it is not documented in the reference guide, is not a supported deployment mode, and lacks SolrCloud semantics. Testing against a real Solr is the dependable path, and Testcontainers is how you do that without a shared dev cluster.
-
-### The official Docker image
-
-The official image is the Docker Official Image [`solr`](https://hub.docker.com/_/solr) on Docker Hub (there is no `apache/solr` image on Docker Hub; the Dockerfiles themselves live in the Apache-maintained [`apache/solr-docker`](https://github.com/apache/solr-docker) repo). Tags follow Solr releases: `solr:10.0.0`, `solr:9.9`, `solr:latest`, plus `-slim` variants. The Solr Admin UI is available on port 8983 — useful for poking at a running container while debugging a test.
-
-> **Admin UI for debugging.** When a test is failing and you want to inspect the index, add a `Thread.sleep(300_000)` breakpoint, connect to `http://localhost:<mappedPort>/solr`, and use the **Analysis** tab (to trace how a string is tokenized), the **Query** tab (to run ad-hoc queries), and the **Schema** tab (to inspect field definitions). It's the fastest way to diagnose analyzer chain or schema issues without writing more test code. See the [Solr Admin UI reference](https://solr.apache.org/guide/solr/latest/getting-started/solr-admin-ui.html) for the full tour.
-
-### Maven dependency
-
-```xml
-<dependency>
-  <groupId>org.testcontainers</groupId>
-  <artifactId>solr</artifactId>
-  <version>1.21.4</version>
-  <scope>test</scope>
-</dependency>
-<!-- JUnit 5 integration -->
-<dependency>
-  <groupId>org.testcontainers</groupId>
-  <artifactId>junit-jupiter</artifactId>
-  <version>1.21.4</version>
-  <scope>test</scope>
-</dependency>
-```
-
-(Testcontainers 2.x renames the artifact to `testcontainers-solr` and moves the class to the `org.testcontainers.solr` package; this book pins the last 1.x line, which is what the Solr module currently ships on.)
+[Testcontainers](https://java.testcontainers.org/modules/solr/) starts a real Solr in Docker for your tests and removes it afterwards. That is better than a mock, which can't tell you that an analyzer drops the word you search for. The dependencies are in the companion project's [`build.gradle.kts`](https://github.com/adityamparikh/solr-handbook/blob/main/code/build.gradle.kts).
 
 ### A minimal integration test
 
@@ -652,18 +432,19 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 @Testcontainers
-class ProductIndexTest {
+class ShowSearchTest {
 
     @Container
     static SolrContainer solr = new SolrContainer(
-            DockerImageName.parse("solr:10.0.0"))
-        .withCollection("shows");    // creates the collection on startup
+            DockerImageName.parse("solr:10.1.0"))
+        .withCollection("shows")     // creates the collection on startup
+        .withCreateContainerCmdModifier(cmd -> cmd.withCmd("--host", "localhost"));
 
     private SolrClient client;
 
     @BeforeEach
     void setUp() {
-        // SolrContainer exposes the standard Solr port on a random host port
+        // The container's port 8983 is mapped to a random port on your machine
         String url = "http://" + solr.getHost() + ":" + solr.getSolrPort() + "/solr";
         client = new HttpJettySolrClient.Builder(url)
             .withDefaultCollection("shows")
@@ -697,572 +478,308 @@ class ProductIndexTest {
 }
 ```
 
-A few things worth noting:
+Four details matter:
 
-- **`@Container` + `static`** — a static container is shared across all tests in the class and started once. Drop `static` if you need a clean Solr per test (slower but fully isolated).
-- **Use a base-URL HTTP client, not `CloudSolrClient`.** The container runs SolrCloud (embedded ZooKeeper) and registers its node as `localhost:8983_solr` — the *container-internal* address. A `CloudSolrClient` would fetch cluster state and route requests to that unreachable address. An `HttpJettySolrClient` (or `HttpJdkSolrClient`) pointed at the mapped port works for everything, including the Collections and Schema APIs. In production — where nodes advertise reachable addresses — `CloudSolrClient` is the right default.
-- **`withCollection("shows")`** — creates a collection using Solr's default configset. To use a custom configset, upload one with `.withConfiguration("shows_config", getClass().getResource("/solrconfig.xml"))` plus optional `.withSchema(...)` — see the [Testcontainers Solr docs](https://java.testcontainers.org/modules/solr/).
-- **`getSolrPort()`** returns the *mapped* host port, which is random. Testcontainers handles the Docker port mapping; you never hardcode 8983 in tests.
-- **Commit is required.** The container runs with the same commit defaults as a real Solr. Either call `client.commit()` explicitly after indexing in tests, or configure the container's `solrconfig.xml` with a short `autoSoftCommit` interval.
-
-> **Production tip — one container per test class, shared.** Container startup is the expensive part (3–8 seconds for Solr). Use `@Container static` and `@TestMethodOrder` to keep the container alive across all tests. If test isolation requires a clean index, call `client.deleteByQuery("shows", "*:*")` + `client.commit()` in `@BeforeEach` rather than restarting the container.
-
-> **Production tip — pin the image version.** `solr:latest` will silently pull a newer Solr on the next `docker pull`, which can break tests when APIs change. Pin to `solr:10.0.0` (or whatever minor you're targeting) in CI, and update deliberately.
+- **Keep the command modifier.** Testcontainers 1.21 starts Solr with an old flag, `-DzkRun`, that Solr 10.1 refuses. Without this line, the test fails with a 503.
+- **Use an HTTP client, not `CloudSolrClient`.** The container reports its internal address, which your test can't reach. In production, where addresses are reachable, use `CloudSolrClient`.
+- **Keep the container `static`** so it starts once for the class. Between tests, delete the documents instead of restarting it.
+- **Pin the image version.** `solr:latest` will change under you.
 
 ## 2.8 Partial updates: atomic, in-place, and when they fall back
 
-Once your index is bootstrapped, almost all write traffic in a production Solr deployment falls into one of three buckets:
+Solr has three ways to change a document:
 
-1. **Full document replacement.** You send the entire document; Solr discards the old version and reindexes it.
-2. **Atomic update.** You send only the fields you want to change, marked with modifier maps (`set`, `add`, `inc`, …). Under the hood Solr still reindexes the whole document — you just didn't have to assemble it on the client side.
-3. **In-place update.** Same syntax as an atomic update, but on fields that meet a strict set of constraints Solr rewrites only the docValues column. The document is *not* reindexed. This is the only path that is genuinely "partial" at the Lucene level.
+1. **Full replacement.** Send the whole document again.
+2. **Atomic update.** Send only the changed fields. Solr still rebuilds and reindexes the whole document; you just didn't have to send it.
+3. **In-place update.** The same request, on a field with the right shape. Solr changes one number in one column and touches nothing else.
 
-Optimistic concurrency (the `_version_` field) is **orthogonal** to all three — you can layer it on any update.
+![What you send, and what Solr rewrites, for each kind of update.](figures/02-indexing/update-cost){#fig-02-update-cost fig-alt="A document with ten fields. Full replacement sends ten and rewrites ten. An atomic update sends one and rewrites ten. An in-place update sends one and rewrites one."}
 
-```{mermaid}
-%%| label: fig-02-partial-update-dispatch
-%%| fig-cap: "Decision tree for partial-update dispatch: how Solr chooses between full replacement, in-place docValues rewrite, and a fallback atomic reindex."
-flowchart TD
-    A[Client sends update] --> B{Document includes<br/>modifier maps?<br/>set/add/inc/…}
-    B -- No --> C[Full replacement]
-    C --> D[Reindex whole doc]
-    B -- Yes --> E{All touched fields<br/>meet in-place criteria?<br/>numeric · docValues only ·<br/>single-valued · not indexed ·<br/>not stored}
-    E -- Yes --> F[In-place update<br/>rewrite docValues only]
-    E -- No --> G[Atomic update]
-    G --> H[Fetch existing doc,<br/>apply modifiers,<br/>reindex whole doc]
-    D --> Z[Commit]
-    F --> Z
-    H --> Z
-```
-
-> **Production tip — atomic ≠ cheap.** The single most common mistake is thinking atomic updates are partial at the Lucene level. They aren't. If a 50-field document gets an `inc` on one counter, Solr rebuilds and reindexes all 50 fields, runs every analyzer, and replaces the underlying Lucene document. For genuinely hot fields, plan for in-place.
+> **Production tip: atomic doesn't mean cheap.** Adding 1 to a counter with an atomic update reindexes every field in the document. For numbers that change often, use in-place updates.
 
 ### 2.8.1 Atomic updates
 
-#### Supported modifiers
+Wrap each new value in a small map that says what to do: `set` replaces, `add` appends to a list, `inc` adds to a number. The [reference guide](https://solr.apache.org/guide/solr/latest/indexing-guide/partial-document-updates.html) lists the others. A few helpers keep the code readable:
 
-| Modifier       | Field shape          | Behavior |
-|----------------|----------------------|----------|
-| `set`          | any                  | Replace value(s). `null` or `[]` removes the field. |
-| `add`          | multi-valued         | Append value(s). |
-| `add-distinct` | multi-valued         | Append value(s) only if not already present. |
-| `remove`       | multi-valued         | Remove all occurrences of the given value(s). |
-| `removeregex`  | multi-valued         | Remove values matching a regex. |
-| `inc`          | numeric, single-val. | Increment (negative argument decrements). |
-
-: The six atomic-update modifiers Solr supports, the field shape each requires, and what the operation does to the existing values. {#tbl-02-atomic-modifiers}
-
-These are the only six. Anything else — rename a field, concatenate strings, derive a value — has to be done client-side via a read-modify-write with a full replace.
-
-#### Schema requirements
-
-The Solr 10 reference guide states the rule exactly: *"all fields in your schema must be configured as stored (`stored="true"`) or docValues (`docValues="true"`) except for fields which are `<copyField/>` destinations, which must be configured as `stored="false"` and either `docValues="false"` or `useDocValuesAsStored="false"`."*
-
-The reason for the `copyField` carve-out: on every atomic update Solr reconstructs the whole document from what it can read back, then reindexes it — which re-runs `copyField`. If the destination is *also* readable (stored, or docValues-backed with `useDocValuesAsStored="true"`), the reconstructed document already contains the destination's old values, and the copy adds them again. The symptom is a multi-valued field that grows by one duplicate on every update, or a single-valued one that rejects the update outright. This is why `title_str` and `cast_str` in §2.3 carry `useDocValuesAsStored="false"` — `StrField` with `docValues="true"` defaults it to `true`, which is exactly the shape that breaks.
-
-If any required field violates these rules, the entire atomic update fails. There is no partial recovery.
-
-#### How atomic updates actually work
-
-```{mermaid}
-%%| label: fig-02-atomic-update-sequence
-%%| fig-cap: "How an atomic update actually executes on the shard leader: read existing doc, merge modifiers, re-run analyzers, reindex the whole Lucene document, then forward to replicas."
-sequenceDiagram
-    participant App as Client (SolrJ)
-    participant Leader as Shard Leader
-    participant TLog as Transaction Log
-    participant Index as Lucene Index
-    App->>Leader: doc with {id, "field":{"set":"new"}}
-    Leader->>TLog: Look up id (Real-Time Get)
-    TLog-->>Leader: Latest in-flight doc if any
-    Leader->>Index: Otherwise fetch stored fields
-    Index-->>Leader: Existing doc
-    Leader->>Leader: Merge modifiers into full doc
-    Leader->>Leader: Re-run analyzers on every field
-    Leader->>TLog: Append new full doc
-    Leader->>Index: Index new Lucene doc<br/>(old marked deleted)
-    Leader-->>App: 200 OK
-    Leader->>Replicas: Forward merged full doc
-```
-
-Three things follow from this:
-
-1. **Atomic ≠ partial at the Lucene level.** Lucene has no concept of mutating a doc; the new doc is added and the old one is logically deleted. Segment merges reclaim the space later.
-2. **All analyzers run again on every field.** Heavy stem chains or synonym graph filters cost the same whether you set one field or twenty.
-3. **The merge happens on the shard leader before forwarding to replicas.** Replicas see the merged full document, not the modifier instructions.
-
-#### Practical SolrJ helper
-
-Wrap the modifier-map ceremony so app code stays readable:
-
+<!-- snippet: AtomicOp.java#ops -->
 ```java
-public final class AtomicOp {
-    public static Map<String,Object> set(Object v)         { return Collections.singletonMap("set", v); }
-    public static Map<String,Object> setNull()             { return Collections.singletonMap("set", null); }
-    public static Map<String,Object> inc(Number delta)     { return Map.of("inc", delta); }
-    public static Map<String,Object> add(Object v)         { return Map.of("add", v); }
-    public static Map<String,Object> addDistinct(Object v) { return Map.of("add-distinct", v); }
-    public static Map<String,Object> remove(Object v)      { return Map.of("remove", v); }
-    public static Map<String,Object> removeRegex(String r) { return Map.of("removeregex", r); }
+public static Map<String, Object> set(Object v) {
+  return Collections.singletonMap("set", v);
+}
+
+public static Map<String, Object> inc(Number delta) {
+  return Map.of("inc", delta);
+}
+
+public static Map<String, Object> add(Object v) {
+  return Map.of("add", v);
+}
+
+public static Map<String, Object> addDistinct(Object v) {
+  return Map.of("add-distinct", v);
 }
 ```
-
-A typical update reads cleanly:
 
 ```java
 SolrInputDocument doc = new SolrInputDocument();
 doc.addField("id", "ST-001");
-doc.addField("rating",     AtomicOp.set(8.9f));               // bump rating after new season
-doc.addField("view_count", AtomicOp.inc(1));                  // hot counter (§2.8.2)
-doc.addField("platforms",  AtomicOp.addDistinct("Hulu"));     // newly licensed to Hulu
-doc.addField("status",     AtomicOp.set("ended"));            // show wrapped
+doc.addField("rating",    AtomicOp.set(8.9f));
+doc.addField("platforms", AtomicOp.addDistinct("Hulu"));
+doc.addField("status",    AtomicOp.set("ended"));
 client.add("shows", doc);
 ```
 
-#### Common gotchas
+#### What the schema needs
 
-- **`copyField` and destinations.** If you ever stored data directly into a copyField destination (a common bootstrap mistake), atomic updates will silently lose it — only what came in via copyField sources is reconstructed. Make destinations `stored="false"`.
-- **`set` on multi-valued.** Accepts a list, replaces the entire list. `set(null)` or `set([])` clears it.
-- **`inc` on a missing field.** Treated as starting from zero. Safe for "first view" counters.
-- **Boolean / date fields.** `set` works; `inc` does not. To toggle a boolean you must read it and write the negation.
+Solr rebuilds the document from what it can read back, so every field must be `stored` or have `docValues`. **A field with neither is lost, and the request still returns success.**
 
-### 2.8.2 In-place updates: the genuinely partial path
+`copyField` destinations are the exception. They must *not* be readable, because Solr fills them again on every update. If they were, each update would add a duplicate value. That is why `title_str` has `useDocValuesAsStored="false"`.
 
-#### What they are
+#### What happens inside
 
-An in-place update is what you actually want for a counter, popularity score, rating, or "last seen" timestamp. The Solr 10 reference guide is direct: *"only the fields to be updated are affected and the rest of the documents are not reindexed internally. Hence, the efficiency of updating in-place is unaffected by the size of the documents that are updated."*
+![An atomic update from the inside. The client sends one field, and the leader rebuilds the whole document.](figures/02-indexing/atomic-update-sequence){#fig-02-atomic-update-sequence fig-alt="An atomic update on the shard leader: look up the current document, merge the change, re-analyze every field, write the whole document, then forward it to replicas."}
 
-Concretely: Solr rewrites the docValues column for the affected field on the live segment, without producing a new Lucene document. No analyzer run, no copyField re-evaluation, no full document round-trip from the transaction log.
+Every analyzer runs again, on every field, whether you changed one or twenty.
 
-#### When Solr picks the in-place path
+### 2.8.2 In-place updates: the cheap path
 
-Solr decides at request time, per field. **All** of the following must hold:
+An in-place update is what you want for a view count or a popularity score. Solr rewrites that one column and leaves the rest of the document alone, however large it is.
 
-1. The field is **numeric** (e.g. `pint`, `plong`, `pfloat`, `pdouble`, `pdate`).
-2. The field has `indexed="false"`, `stored="false"`, `multiValued="false"`, `docValues="true"`.
-3. The `_version_` field itself has the same shape (the default in modern Solr).
-4. Any copyField destinations from the updated field also satisfy the above.
-5. The modifier is `set` or `inc`.
+It works only when **all** of these are true:
 
-If *any* of those is violated, Solr **silently falls back** to a regular atomic update — same response, very different cost. That silent fallback is the trap.
+- The field is a single number or date.
+- It has `docValues="true"`, `indexed="false"` and `stored="false"`.
+- `_version_` has the same shape, as it does in the default schema.
+- The change is `set` or `inc`.
 
-> **Production tip — fail fast with `update.partial.requireInPlace=true`.** This request parameter (SOLR-15150, available since Solr 8.9/9.0) makes an atomic update that *can't* be done in-place fail outright instead of silently falling back. Use it on hot counter paths in your CI tests — the day someone "helpfully" adds `stored="true"` to your counter field, the build breaks instead of production performance.
+If any of them is false, Solr **quietly does an atomic update instead**. You get the same response at a much higher cost.
 
-#### Schema pattern for counters
+> **Production tip: ask Solr to refuse.** Add `update.partial.requireInPlace=true`, and Solr returns an error instead of falling back. Use it in your tests. The day someone adds `stored="true"` to the counter, the build breaks and production doesn't.
 
-```xml
-<field name="view_count"  type="plong"  indexed="false" stored="false" docValues="true" multiValued="false"/>
-<field name="popularity"  type="pfloat" indexed="false" stored="false" docValues="true" multiValued="false"/>
-<field name="last_watched" type="pdate" indexed="false" stored="false" docValues="true" multiValued="false"/>
-```
-
-These are **sortable**, **facetable**, and usable in **function queries** (`boost=popularity`). They are *not* matchable in text queries. Almost always the right trade-off for view-count and recency-style data on a shows catalog.
-
-#### SolrJ example with the safety net
+You can sort on these fields and use them in boosts, but you can't search them. That is the right trade for a counter.
 
 ```java
-import org.apache.solr.client.solrj.request.UpdateRequest;
-
-public void bumpViewCount(SolrClient client, String docId) throws Exception {
+public void addView(SolrClient client, String docId) throws Exception {
     SolrInputDocument doc = new SolrInputDocument();
     doc.addField("id", docId);
     doc.addField("view_count", AtomicOp.inc(1));
 
     UpdateRequest req = new UpdateRequest();
     req.add(doc);
-    req.setParam("update.partial.requireInPlace", "true"); // fail fast (SOLR-15150, 8.9+)
+    req.setParam("update.partial.requireInPlace", "true"); // refuse to fall back
     req.process(client, "shows");
 }
 ```
 
-#### When to reach for in-place updates
+### 2.8.3 When two writers collide
 
-Good fits: view counts, click counts, "likes", popularity scores from a batch job, ratings, "last seen" timestamps, A/B test bucket scores. Bad fits: anything you want to query as a term, anything multi-valued, strings, fields that participate in `copyField` to a text field.
+Every document has a `_version_`, which changes on each write. Send it back with your update, and Solr accepts the update only if nobody else has written in between. Otherwise you get **HTTP 409**.
 
-In-place updates are O(1) in document size. Atomic updates are O(total field count × analyzer cost). On a 30-field document with stem and synonym filters the difference is one to two orders of magnitude in CPU and tlog volume.
+![Two writers race. The version check turns a silent overwrite into a 409 that the loser can retry.](figures/02-indexing/optimistic-concurrency){#fig-02-optimistic-concurrency fig-alt="Two writers read version 41. The first write succeeds and moves the document to version 42. The second is rejected with 409, rereads and retries."}
 
-### 2.8.3 Optimistic concurrency, used well
+Read, change, write, and start again on a 409:
 
-Optimistic concurrency rides on the `_version_` field, which is automatically written on every document. The semantics:
-
-| Value of `_version_` on the update | Meaning |
-|------------------------------------|---------|
-| `> 1` (e.g. `1632740…`)            | Must exist; the version must match exactly. |
-| `1`                                | Must exist, version doesn't matter. |
-| `0` (default if omitted)           | Don't care: insert or replace. |
-| `< 0` (e.g. `-1`)                  | Must **not** exist. |
-
-: How the value supplied for `_version_` on an update controls optimistic-concurrency semantics, from must-not-exist through exact-version-match. {#tbl-02-optimistic-concurrency}
-
-A version mismatch returns **HTTP 409**.
-
-#### Read-modify-write in SolrJ
-
+<!-- snippet: OptimisticLocking.java#retry -->
 ```java
-import org.apache.solr.common.params.CommonParams;
-
-public boolean updateRatingWithRetry(SolrClient client, String id, float newRating, int maxRetries)
-        throws Exception {
-    for (int attempt = 0; attempt < maxRetries; attempt++) {
-        // 1. Read current version via Real-Time Get (NOT /select — would return stale data).
-        SolrDocument current = client.getById("shows", id);
-        if (current == null) return false;
-        long version = (Long) current.getFieldValue("_version_");
-
-        // 2. Build partial update with the version constraint.
-        SolrInputDocument doc = new SolrInputDocument();
-        doc.addField("id", id);
-        doc.addField("rating", AtomicOp.set(newRating));
-        doc.addField(CommonParams.VERSION_FIELD, version);    // "_version_"
-
-        try {
-            client.add("shows", doc);
-            return true;
-        } catch (SolrException e) {
-            if (e.code() == 409) continue;   // lost race, retry
-            throw e;
-        }
+public static boolean updateRatingWithRetry(
+    SolrClient client, String collection, String id, UnaryOperator<Float> change, int maxRetries)
+    throws Exception {
+  for (int attempt = 0; attempt < maxRetries; attempt++) {
+    // Real-Time Get, not a query: a query could return the state before the last commit.
+    SolrDocument current = client.getById(collection, id);
+    if (current == null) {
+      return false;
     }
-    return false;
+    long version = (Long) current.getFieldValue("_version_");
+
+    SolrInputDocument doc = new SolrInputDocument();
+    doc.addField("id", id);
+    float oldRating = ((Number) current.getFieldValue("rating")).floatValue();
+    doc.addField("rating", AtomicOp.set(change.apply(oldRating)));
+    doc.addField(CommonParams.VERSION_FIELD, version);
+
+    try {
+      client.add(collection, doc);
+      return true;
+    } catch (SolrException e) {
+      if (e.code() == 409) {
+        continue; // lost the race; re-read and retry
+      }
+      throw e;
+    }
+  }
+  return false;
 }
 ```
 
-Three things matter here:
+Read with `getById()`, not with a query. A query can return an older version, from before the last commit. If you keep losing after a few attempts, wait before trying again.
 
-- **Always use `getById()`** (Real-Time Get, hits `/get`) for the read. A `/select` query can return the pre-commit state and you'll race against your own writes.
-- **Cap retries** at 3–5. If you can't win in 5 tries, you're in a write storm — back off or queue.
-- **Combine freely** with atomic or in-place updates. Optimistic concurrency is just a constraint on the version field; it doesn't care what the rest of the update looks like.
+Two special versions are handy: `-1` means "only if it doesn't exist yet", and `1` means "only if it already exists".
 
-#### "Insert only" and "update only"
+### 2.8.4 Nested documents
 
-For an idempotent insert endpoint:
-
-```java
-doc.addField(CommonParams.VERSION_FIELD, -1);   // must NOT exist; 409 on duplicate
-```
-
-For an "edit but only if it still exists" endpoint:
-
-```java
-doc.addField(CommonParams.VERSION_FIELD, 1);    // must exist; 409 if deleted
-```
-
-These three levers — `-1`, `1`, `N` — cover most "create vs update vs replace" REST semantics without an explicit lookup-then-write transaction.
-
-### 2.8.4 Partial updates on nested documents (briefly)
-
-Nested documents are supported by partial updates, with two rules:
-
-1. **The schema needs `_root_`** as an indexed field (Solr auto-populates it with the root document's ID). The usual atomic-update storage requirements (§2.8.1) apply to your real fields.
-2. **The update document must include `_root_` set to the parent's ID.** Without it, Solr treats the child ID as a root ID and may overwrite an unrelated root document.
-
-```java
-// If you'd modeled episodes as child docs of shows (we don't in this book —
-// shows-only schema — but as an example):
-SolrInputDocument child = new SolrInputDocument();
-child.addField("id",     "ST-001!S04E01");           // child id
-child.addField("_root_", "ST-001");                  // mandatory: parent's id
-child.addField("view_count_l", AtomicOp.inc(1));
-
-UpdateRequest req = new UpdateRequest();
-req.add(child);
-req.process(client, "shows");
-```
-
-Caveats: an *atomic* update on a child document reindexes the entire tree from the root — expect that overhead; an *in-place* update (an eligible numeric docValues-only field, per §2.8.2) is exactly how you avoid it. And delete-by-id only works on root documents — to delete a child, use delete-by-query or an atomic remove on the parent's children pseudo-field.
-
-### 2.8.5 Querying nested documents: `{!parent}` and `{!child}` (briefly)
-
-If you do adopt the show-with-nested-episodes granularity from @tbl-02-doc-granularity, you also need the query side: the **block-join query parsers**. Nested documents are stored as a contiguous *block* in the index (children first, parent last — that's what `_root_` pins together), and the block-join parsers exploit that layout to cross levels in a single query, no application-side join.
-
-Two parsers, mirror images of each other:
+If you chose shows with nested episodes, Solr stores each show right after its episodes, as one block. That makes it quick to step from an episode to its show:
 
 ```text
-# Parents from children: shows with at least one episode rated ≥ 9
+# Shows with at least one episode rated 9 or more
 q={!parent which="doc_type_s:show"}episode_rating_f:[9 TO *]
-
-# Children from parents: the episodes of every ongoing show
-q={!child of="doc_type_s:show"}status:ongoing
 ```
 
-- `{!parent which=<allParents>}<childQuery>` returns **parent** documents whose children match the child query.
-- `{!child of=<allParents>}<parentQuery>` returns the **child** documents of parents matching the parent query.
+![A matching episode leads to the next marked parent in the block.](figures/02-indexing/nested-block){#fig-02-nested-block fig-alt="Episodes are stored directly before their show. The which filter marks where the shows are, so Solr steps from a matching episode to the next mark."}
 
-**The gotcha that corrupts results — `which`/`of` is a *filter*, not your search.** Both parameters must be a query that matches **every parent document in the index** (and no children) — a structural marker like `doc_type_s:show`, *not* the thing you're searching for. Putting the user's query in `which` is the classic block-join mistake; because the parser uses it to build a bitmask of parent positions, getting it wrong silently mismatches parents to other documents' children or throws cryptic `child query must only match non-parent docs` errors. Keep a dedicated discriminator field (`doc_type_s`) on every parent for exactly this purpose.
+> **Production tip: `which` must match every parent, always.** It tells Solr where the parents are. It is not your search. Put a fixed marker there, such as `doc_type_s:show`. Anything narrower pairs episodes with the wrong shows.
 
-To return matched parents *with* their children in one response, add the `[child]` document transformer to `fl`:
-
-```text
-q={!parent which="doc_type_s:show"}episode_rating_f:[9 TO *]
-&fl=id,title,[child limit=5 fl=id,episode_title_s]
-```
-
-That's the whole surface you need for the catalog use case. The deeper end — `childFilter` on the transformer, multi-level nesting addressed via `_nest_path_`, combining block-join with faceting (`uniqueBlock()`) — lives in the reference guide's [searching-nested-documents](https://solr.apache.org/guide/solr/latest/query-guide/searching-nested-documents.html) page. And remember the §2.2 warning before reaching for any of it: nested documents buy single-query convenience at the price of block-integrity maintenance — every tree update rewrites the whole block (§2.8.4), and a flat schema with an application-side join is often the better production trade.
+The price is that changing one episode rewrites the whole block. See [indexing](https://solr.apache.org/guide/solr/latest/indexing-guide/indexing-nested-documents.html) and [searching](https://solr.apache.org/guide/solr/latest/query-guide/searching-nested-documents.html) nested documents in the reference guide.
 
 ## 2.9 Reindexing: when, why, and how
 
-Reindexing is the operation everyone wishes they didn't have to do, and the operation that distinguishes shops that ship Solr changes confidently from shops that don't. The Solr 10 reference guide states it cleanly: *"Lucene does not use a schema, schema is a Solr-only concept. When you change Solr's schema, the Lucene index is not modified in any way."* The schema is a rulebook applied at ingest time — if the rulebook changes, you must reapply it to every document.
+The schema is applied when a document is indexed. Change the schema, and the documents already in the index stay as they were until you index them again.
 
-### 2.9.1 When you must reindex
+### 2.9.1 Do you need to reindex?
 
-A full reindex is required when any of the following changes:
+![Work down until you reach a yes.](figures/02-indexing/reindex-decision-tree){#fig-02-reindex-decision-tree fig-alt="A ladder of questions. Query-time changes need only a reload. A new field that old documents don't need requires nothing. Everything else needs a reindex, from the original source if you have it."}
 
-1. **A field's `type` changes** (e.g. `string` → `text_general`).
-2. **The index-time analyzer chain on an existing field type changes** — tokenizer, filter ordering, stemmer language, new char filter.
-3. **You add a new analyzed/indexed text field.** Existing documents have no terms for it.
-4. **You change tokenizers or stemmer settings.**
-5. **You change `Similarity` per field.** Per-field similarity is part of indexed norms.
-6. **You add `docValues="true"` to an existing field.** DocValues are written at index time; flipping the property does nothing to existing segments.
-7. **A major Solr version upgrade** (e.g. 9.x → 10.x). Lucene only supports reading the current and previous major versions.
-8. **You change `luceneMatchVersion` in solrconfig.xml** — analysis behavior at the Lucene layer can shift silently.
-9. **You change the `codecFactory`.**
-10. **You add a new `copyField` source/destination.** Old documents won't have tokens propagated; only new and updated docs will.
-11. **Any change to the index-time `UpdateRequestProcessorChain`** (URPs that touch field values, language detection, signature/dedupe).
+Reindex after changing any of these:
 
-### 2.9.2 When you do *not* need to reindex
+- a field's type or its index-time analyzer
+- `docValues` or `indexed` on an existing field
+- a `copyField` rule
+- the similarity of a field
 
-- **Atomic and in-place updates** (per §2.8) — these aren't schema changes.
-- **Adding a new field that isn't a `copyField` target.** Existing documents simply lack a value. Queries against the new field will only match documents indexed after the schema change, which is usually the desired "from now on" behavior.
-- **Anything in `solrconfig.xml` that doesn't change what gets stored**: cache sizes, request handlers, query parsers, default query parameters, autowarming counts, circuit breakers, rate limiters.
-- **Cluster topology changes**: adding nodes, adding replicas, splitting shards, balancing.
-- **Changes to `synonyms.txt` or `stopwords.txt` IF those filters are only configured in the *query-time* analyzer chain.** This is the single most useful pattern in this whole chapter.
+Moving from Solr 9 to 10 doesn't force a reindex, but it is a good moment for one. Solr 10 can read an index created by Solr 9. Each version reads only its own data and that of the version before, so documents that Solr 9 wrote have to be rewritten before Solr 11. Appendix A has the details, and the [reference guide](https://solr.apache.org/guide/solr/latest/indexing-guide/reindexing.html) has the full list.
 
-#### Why synonyms belong at query time
+### 2.9.2 Keep synonyms out of the index
 
-Configure synonyms in the query-time analyzer only:
+![The same synonym edit under both designs. Query-time expansion turns a full reindex into a reload.](figures/02-indexing/synonyms-query-time){#fig-02-synonyms-query-time fig-alt="Synonyms applied at index time force a full reindex on every edit. Applied at query time, an edit needs only a reload."}
 
-```xml
-<fieldType name="text_general" class="solr.TextField" positionIncrementGap="100">
-  <analyzer type="index">
-    <tokenizer class="solr.StandardTokenizerFactory"/>
-    <filter class="solr.StopFilterFactory" ignoreCase="true" words="stopwords.txt"/>
-    <filter class="solr.LowerCaseFilterFactory"/>
-  </analyzer>
-  <analyzer type="query">
-    <tokenizer class="solr.StandardTokenizerFactory"/>
-    <filter class="solr.StopFilterFactory" ignoreCase="true" words="stopwords.txt"/>
-    <filter class="solr.SynonymGraphFilterFactory" synonyms="synonyms.txt" expand="true"/>
-    <filter class="solr.LowerCaseFilterFactory"/>
-  </analyzer>
-</fieldType>
-```
+People add synonyms all the time. If they are applied at query time, a new one needs only a reload. That is why `text_en` in §2.3 has the synonym filter in its query analyzer and nowhere else.
 
-Synonyms change frequently — new show abbreviations, new colloquial titles, marketing decisions. The cost of reindexing the whole corpus every time someone adds `"got ↔ game of thrones"` or `"the office ↔ office us"` is prohibitive. Query-time expansion lets you edit `synonyms.txt`, reload the collection, and the new mappings take effect immediately. The reference guide confirms: *"If separate analysis chains are defined for query and indexing events for a field and you change only the query-time analysis chain, reindexing is not necessary."*
+### 2.9.3 Reindex without downtime
 
-### 2.9.3 Zero-downtime reindex: the blue/green alias swap
+Point your application at an **alias**, never at a real collection name. Then a reindex is:
 
-The right pattern in production is to point search and write traffic at a **collection alias**, not a collection name. To reindex:
+1. Create a new collection with the new schema.
+2. Pause writes, or arrange to replay them afterwards.
+3. Fill the new collection.
+4. Check it (§2.9.5).
+5. Move the alias. This is one atomic step.
+6. Resume writes. Keep the old collection for a few days in case you need to go back.
 
-1. Create a new collection with the new schema/config.
-2. Bulk-ingest into it.
-3. Atomically point the alias at the new collection (the old mapping is replaced in place).
-4. Validate.
-5. Keep the old collection around for rollback, then delete after a grace period.
+![The application only ever sees the alias, so switching is one step, and so is going back.](figures/02-indexing/blue-green-reindex){#fig-02-blue-green-reindex fig-alt="Three stages. The alias shows points at version 1. Version 2 is filled and checked beside it. The alias moves to version 2, and version 1 stays as the way back."}
 
-```{mermaid}
-%%| label: fig-02-blue-green-reindex
-%%| fig-cap: "Zero-downtime blue/green reindex: build the new collection in parallel, then atomically repoint the alias so the application never changes its target."
-flowchart LR
-    subgraph S1["1. Stable"]
-        A1[alias: shows] --> C1[(shows_v1)]
-        APP1[App] --> A1
-    end
-    subgraph S2["2. Build new in parallel"]
-        A2[alias: shows] --> C2A[(shows_v1)]
-        R2[Reindexer] --> C2B[(shows_v2<br/>new schema)]
-        APP2[App] --> A2
-    end
-    subgraph S3["3. Atomic swap"]
-        A3[alias: shows] --> C3[(shows_v2)]
-        APP3[App] --> A3
-    end
-```
+**Step 2 is easy to forget.** A write that arrives during the copy goes to the old collection, after the copy has already read past it. When the alias moves, that write is gone. If your updates come through a queue such as Kafka, pause the consumer and let it catch up afterwards.
 
-Application code never changes — it uses the alias `shows` for reads, writes, atomic updates, everything.
+There is no command to change an alias. Creating it again with the same name moves it.
 
-There is no separate `MODIFYALIAS` command for standard aliases. Re-issuing `CREATEALIAS` with the same alias name *is* the swap operation, and it's atomic.
-
-#### SolrJ code for the swap
-
+<!-- snippet: AliasSwap.java#alias -->
 ```java
-import org.apache.solr.client.solrj.request.CollectionAdminRequest;
-
-public final class AliasSwap {
-    public static void createCollection(SolrClient client, String name, String configset,
-                                        int numShards, int numReplicas) throws Exception {
-        CollectionAdminRequest.createCollection(name, configset, numShards, numReplicas)
-            .process(client);
-    }
-
-    /** Idempotent. CREATEALIAS replaces the alias→collection mapping if the alias exists. */
-    public static void pointAliasAt(SolrClient client, String alias, String collection) throws Exception {
-        CollectionAdminRequest.createAlias(alias, collection).process(client);
-    }
-
-    public static void deleteCollection(SolrClient client, String name) throws Exception {
-        CollectionAdminRequest.deleteCollection(name).process(client);
-    }
+/** Idempotent: CREATEALIAS replaces the alias-to-collection mapping if the alias exists. */
+public static void pointAliasAt(SolrClient client, String alias, String collection)
+    throws Exception {
+  CollectionAdminRequest.createAlias(alias, collection).process(client);
 }
 ```
 
-Full orchestration:
-
+<!-- snippet: BlueGreenReindex.java#blue-green -->
 ```java
-public void blueGreenReindex(SolrClient client) throws Exception {
-    String alias  = "shows";
-    String oldCol = "shows_v1";
-    String newCol = "shows_v2";
+/** Copies oldCol into newCol, checks the result, then moves the alias. */
+public static void run(
+    SolrClient client, Writers writers, String alias, String oldCol, String newCol)
+    throws Exception {
+  writers.pause(); // the copy can't see writes that arrive after it has read past them
+  try {
+    BulkReindexer.reindex(client, oldCol, newCol);
 
-    AliasSwap.createCollection(client, newCol, "shows_conf_v2", 4, 2);
-    BulkReindexer.reindex(client, oldCol, newCol);          // §2.9.4
-    Verifier.verify(client, oldCol, newCol);                // §2.9.5 - abort on mismatch
-    AliasSwap.pointAliasAt(client, alias, newCol);          // atomic swap
-    // Keep oldCol around for at least 24h, then:
-    // AliasSwap.deleteCollection(client, oldCol);
+    long before = count(client, oldCol);
+    long after = count(client, newCol);
+    if (before != after) {
+      throw new IllegalStateException(oldCol + " has " + before + ", copy has " + after);
+    }
+    AliasSwap.pointAliasAt(client, alias, newCol); // one atomic step
+  } finally {
+    writers.resume(); // to the new collection, or to the old one if anything failed
+  }
 }
 ```
 
-> **Production tip — never delete the old collection on the same day as the swap.** The swap is instantaneous, but if you discover a relevance regression in production you want a one-line rollback (`createAlias("shows", "shows_v1")`), not a re-ingest.
+To go back, point the alias at the old collection.
 
-#### `REINDEXCOLLECTION` — the built-in option
-
-Solr ships a `REINDEXCOLLECTION` command that does steps 1 and 2 from the server side:
-
-```java
-CollectionAdminRequest.reindexCollection("shows_v1")
-    .setTarget("shows_v2")
-    .setConfigName("shows_conf_v2")
-    .setBatchSize(500)
-    .process(client);
-```
-
-It creates the target collection with the new schema, copies the source documents via their **stored fields**, and runs them through the new analyzer chain. The alias behavior depends on the target: only when the target name is the *same as the source* (or omitted) does Solr generate a sequentially-named target and alias the original name to it; with an explicit `.setTarget("shows_v2")` as above, **no alias is created** — the CREATEALIAS swap remains your step. The Javadoc carries an unambiguous warning: *"Reindexing is potentially a lossy operation — some indexed data that is not available as stored fields may be irretrievably lost."*
-
-In production we recommend reindexing **from the system of record** whenever possible:
-
-- Anything indexed but not stored is gone forever once you accept the swap.
-- You can apply schema-aware transformations during the copy.
-- You exercise the actual production ingest path, which catches latent bugs.
-
-Use `REINDEXCOLLECTION` for *index-only* shape changes (more shards, different similarity, new docValues fields on already-stored fields). Reach for a custom indexer for *schema* and *content* changes.
+Solr also has a built-in `REINDEXCOLLECTION` command that copies on the server. Like the copy below, it can only read what the old index can give back. If you have the original data somewhere else, reindex from there.
 
 ### 2.9.4 Bulk reindex with SolrJ
 
-The pattern: read the source with `cursorMark`, optionally transform, batch-write the target with bounded parallelism.
+This copies one collection into another, a page at a time. `cursorMark` keeps every page equally fast (§3.8).
 
-`cursorMark` is the only correct way to read at scale. Conventional `start`/`rows` pagination degrades quadratically as `start` grows; `cursorMark` is constant-time per page. It requires a total-ordering sort, conventionally on the `uniqueKey`.
-
+<!-- snippet: BulkReindexer.java#reindex -->
 ```java
-import java.util.*;
-import java.util.concurrent.*;
-import org.apache.solr.client.solrj.request.SolrQuery;   // moved to .request in SolrJ 10
-import org.apache.solr.client.solrj.response.QueryResponse;
-import org.apache.solr.common.SolrDocument;
-import org.apache.solr.common.SolrInputDocument;
-import org.apache.solr.common.params.CursorMarkParams;
+public static long reindex(SolrClient client, String src, String dst) throws Exception {
+  SolrQuery q =
+      new SolrQuery("*:*").setRows(ROWS_PER_PAGE).addSort("id", SolrQuery.ORDER.asc);
 
-public final class BulkReindexer {
+  String cursor = CursorMarkParams.CURSOR_MARK_START;
+  ExecutorService pool = Executors.newFixedThreadPool(4);
+  List<Future<?>> inFlight = new ArrayList<>();
+  long copied = 0;
 
-    public static void reindex(SolrClient cloud, String src, String dst) throws Exception {
-        SolrQuery q = new SolrQuery("*:*")
-            .setRows(1000)
-            .addSort("id", SolrQuery.ORDER.asc);    // MUST sort on uniqueKey
+  try {
+    while (true) {
+      q.set(CursorMarkParams.CURSOR_MARK_PARAM, cursor);
+      QueryResponse resp = client.query(src, q);
 
-        String cursor = CursorMarkParams.CURSOR_MARK_START;
-        ExecutorService pool = Executors.newFixedThreadPool(4);
-        List<Future<?>> inFlight = new ArrayList<>();
+      List<SolrInputDocument> batch = new ArrayList<>(resp.getResults().size());
+      for (SolrDocument d : resp.getResults()) {
+        batch.add(transform(d));
+      }
+      copied += batch.size();
 
-        try {
-            while (true) {
-                q.set(CursorMarkParams.CURSOR_MARK_PARAM, cursor);
-                QueryResponse resp = cloud.query(src, q);
+      // Bounded in-flight batches = backpressure.
+      while (inFlight.size() >= MAX_IN_FLIGHT) {
+        inFlight.remove(0).get();
+      }
+      if (!batch.isEmpty()) {
+        inFlight.add(
+            pool.submit(
+                () -> {
+                  client.add(dst, batch);
+                  return null;
+                }));
+      }
 
-                List<SolrInputDocument> batch = new ArrayList<>(resp.getResults().size());
-                for (SolrDocument d : resp.getResults()) batch.add(transform(d));
-
-                // Bounded in-flight batches = backpressure.
-                while (inFlight.size() >= 8) inFlight.remove(0).get();
-                inFlight.add(pool.submit(() -> { cloud.add(dst, batch); return null; }));
-
-                String next = resp.getNextCursorMark();
-                if (cursor.equals(next)) break;
-                cursor = next;
-            }
-            for (Future<?> f : inFlight) f.get();
-            cloud.commit(dst);
-        } finally {
-            pool.shutdown();
-            pool.awaitTermination(1, TimeUnit.MINUTES);
-        }
+      String next = resp.getNextCursorMark();
+      if (cursor.equals(next)) {
+        break; // cursor did not advance: we have read everything
+      }
+      cursor = next;
     }
-
-    private static SolrInputDocument transform(SolrDocument src) {
-        SolrInputDocument out = new SolrInputDocument();
-        for (String field : src.getFieldNames()) {
-            if ("_version_".equals(field)) continue;   // ALWAYS strip _version_
-            out.addField(field, src.getFieldValue(field));
-        }
-        return out;
+    for (Future<?> f : inFlight) {
+      f.get();
     }
+    client.commit(dst);
+    return copied;
+  } finally {
+    pool.shutdown();
+    pool.awaitTermination(1, TimeUnit.MINUTES);
+  }
 }
 ```
 
-Things that will bite you if you ignore them:
+`transform` copies the fields and must drop `_version_`. If you keep it, the new collection rejects the document because it expects that version to exist already. At most eight batches are in flight at once, so the indexer slows down when Solr does.
 
-- **Always strip `_version_`.** Copying the source `_version_` into the target makes Solr think the document already exists at that version and rejects it. `version=0` (omitted) is what you want.
-- **Sort on `uniqueKey`.** `cursorMark` requires a total-ordering sort.
-- **Commit only at the end.** `autoSoftCommit` in solrconfig.xml handles visibility during the run; you don't want to force hard commits per batch.
-- **Bounded in-flight batches** are your backpressure. `rows=1000` × `inFlight≤8` = roughly 8,000 in-flight documents at any moment, which is a reasonable starting point for a 3–4 node cluster.
+### 2.9.5 Check before you switch
 
-### 2.9.5 Verification
+- **Counts.** Both collections should hold the same number of documents, unless you meant to drop some.
+- **Top results.** Run your 50 most common searches on both. Some change is fine. If fewer than half of the top ten results survive a small schema change, something is wrong.
+- **Facets.** Compare the counts for each category. Missing values usually mean a missing field.
+- **Coverage.** Run `field:[* TO *]` for each field. A field that dropped to zero is often a forgotten `copyField`.
 
-A reindex is not done when the indexer says "done". It's done when you've proved the new collection is at least as good as the old one.
+## 2.10 Commits
 
-**1. Document counts.** `numDocs` of the source should equal `numDocs` of the target (unless your transform legitimately drops documents):
+A commit does one of two jobs, and Solr lets you schedule them separately:
 
-```java
-long total = client.query(coll, new SolrQuery("*:*").setRows(0))
-    .getResults().getNumFound();
-```
+- A **soft commit** makes new documents visible to searches. It is fairly cheap.
+- A **hard commit** makes them safe on disk and starts a new transaction log.
 
-**2. Top-N overlap on a head-query set.** For your top 50 head queries, compare top-10 result IDs between old and new. Identical isn't required — relevance is allowed to improve — but a big shift on a benign change is a smell. Common targets: `overlap@10 ≥ 0.7` for a "minor" schema change, `≥ 0.5` for a deliberate relevance change, `< 0.3` is almost always a bug (most often a forgotten `copyField`).
-
-**3. Facet histograms.** For categorical fields, compare `facet=true&facet.field=X&facet.limit=-1` term-by-term. Anything missing in the new collection is suspicious.
-
-**4. Field coverage.** For each field, run `field:[* TO *]` and confirm counts are in the right ballpark. A field that was non-zero in the old collection and is suddenly zero in the new is a copyField that didn't get re-declared or a `required="true"` that should have been added.
-
-### 2.9.6 The decision tree
-
-```{mermaid}
-%%| label: fig-02-reindex-decision-tree
-%%| fig-cap: "Decision tree for whether a schema or config change requires a full reindex, and which reindex strategy to reach for when it does."
-flowchart TD
-    Q1[Schema/config change?]
-    Q1 -- Query-time only<br/>synonyms, query parser, handler --> NO[No reindex.<br/>Push config + RELOAD]
-    Q1 -- Index-time --> Q2{Affects storage<br/>of existing docs?}
-    Q2 -- No<br/>new field nothing references --> MAYBE[Not strictly required.<br/>Existing docs simply lack the value]
-    Q2 -- Yes --> Q3{System-of-record available<br/>and idempotent?}
-    Q3 -- Yes --> SOR[Custom reindexer from SOR<br/>+ alias swap. PREFERRED]
-    Q3 -- No, only Solr has the data --> Q4{All fields stored or<br/>recoverable from docValues?}
-    Q4 -- Yes --> REINDEX[REINDEXCOLLECTION<br/>or cursorMark indexer<br/>+ alias swap]
-    Q4 -- No --> WARN[Bootstrap the SOR first.<br/>Reindexing from Solr will be lossy]
-```
-
-The operational habits that keep you out of trouble:
-
-1. **Always read/write through an alias, never a collection name.** Costs nothing at steady state, saves you on the first emergency.
-2. **Keep a one-command rollback ready.** Blue/green's whole point is that `createAlias(alias, oldCollection)` undoes everything in milliseconds.
-3. **Reindex from your system of record whenever possible.** Solr is a search index, not a system of record. Treat it as derived data and you'll sleep better.
-4. **Verify before you swap.** Counts, top-N overlap, facet histograms, field coverage. Five queries' worth of code save five days' worth of incident response.
-
-## 2.10 Commits: the most over-tuned, least understood knob in Solr
-
-Solr distinguishes two commit kinds:
-
-- **Hard commit** — fsync segment files to disk; close the current transaction log and open a new one. Durable. Optionally opens a new searcher.
-- **Soft commit** — open a new searcher so recent docs become visible. Does **not** fsync, does **not** roll the tlog. Cheap-ish.
-
-Configured in `solrconfig.xml`:
+This is a good starting point for `solrconfig.xml`:
 
 ```xml
 <updateHandler class="solr.DirectUpdateHandler2">
@@ -1270,7 +787,7 @@ Configured in `solrconfig.xml`:
     <maxTime>60000</maxTime>      <!-- hard commit every 60s -->
     <maxDocs>50000</maxDocs>
     <maxSize>512m</maxSize>
-    <openSearcher>false</openSearcher>   <!-- do NOT open a searcher; soft commit does that -->
+    <openSearcher>false</openSearcher>   <!-- leave visibility to the soft commit -->
   </autoCommit>
   <autoSoftCommit>
     <maxTime>5000</maxTime>       <!-- new docs become visible every 5s -->
@@ -1281,42 +798,27 @@ Configured in `solrconfig.xml`:
 </updateHandler>
 ```
 
-The canonical pattern: **hard-commit on a long interval with `openSearcher=false`, soft-commit on a short interval.** The hard commit makes data durable; the soft commit makes it visible. They are decoupled.
+![The configuration above over one minute. Soft commits control visibility, and the hard commit controls durability.](figures/02-indexing/commit-timeline){#fig-02-commit-timeline fig-alt="Over one minute, soft commits every five seconds make new documents visible, and one hard commit at sixty seconds makes them durable and rolls the log."}
 
-> **Production tip — never send `commit=true` from a client.** It triggers a cluster-wide hard commit that destroys cache warmups and trashes performance. If a third-party indexer insists on it, configure `IgnoreCommitOptimizeUpdateProcessorFactory` in your update chain to silently drop commit requests.
+Commit too often, and Solr keeps throwing away its caches before they are warm. Never hard-commit, and the transaction log grows until a restart takes hours. The settings above are a good start: changes appear within 5 seconds and are on disk within a minute.
 
-### Why this matters
-
-| If you... | You get... |
-|---|---|
-| Soft-commit every 100 ms | Cache thrash; warmup queries never finish; latency spikes |
-| Hard-commit on every add | I/O storm; merge thrash; tlog rolls every second |
-| Never commit at all | Tlog grows unboundedly; recovery on restart takes hours |
-| Hard-commit every 60s + soft-commit every 5s | Stable indexing; ~5s visibility lag (NRT) |
+> **Production tip: don't commit from client code.** Every client that sends `commit=true` forces work on the whole cluster. If you can't stop one, add [`IgnoreCommitOptimizeUpdateProcessorFactory`](https://solr.apache.org/guide/solr/latest/configuration-guide/commits-transaction-logs.html) to the update chain with `statusCode` set to 200. Without that setting it answers with an error.
 
 ## 2.11 Segment merging and "optimize"
 
-A Lucene index is composed of immutable **segments**. Every soft commit either flushes a new segment or not; every hard commit definitely produces (or merges) segments. Background threads run a `MergePolicy` (default `TieredMergePolicy`) that consolidates many small segments into fewer large ones. Deleted documents stay on disk until the segment that contains them is merged away.
-
-A manual `optimize` (or `commit(optimize=true)`) forces all segments into one (or a configured number). It is expensive — re-writes the entire index — and almost always wrong on a live cluster. Solr 10 adds `LatestVersionMergePolicyFactory` to ensure index format compatibility with the next major version during upgrades; that is a legitimate use of forced merging. For "performance tuning", let the default merge policy do its job.
+Each flush writes a new segment, and Solr merges small segments into larger ones in the background. That is also when deleted documents finally leave the disk. The defaults work well. Forcing everything into one segment with `optimize` rewrites the whole index and is almost always wrong on a live system. The [reference guide](https://solr.apache.org/guide/solr/latest/configuration-guide/index-segments-merging.html) covers the settings.
 
 ## Exercises
 
-1. **Design a schema for a domain you know.** Pick a real domain — TV shows, library books, software bug tickets, anything. Write the managed-schema XML for it. For each field, justify your choice of `indexed`, `stored`, `docValues`, and `multiValued`. Now: which two fields would you sort on? Which three would you facet on? Did your schema enable that, or did you need to add `docValues=true` after the fact?
-2. **Trace an atomic vs. in-place update.** Take any field in your schema from exercise 1 and decide: would a Solr `{"id": "...", "fieldname": {"set": NEW}}` update on this field go through the in-place path or fall back to atomic? Walk through the five criteria in §2.8.2. Then send a real request with `update.partial.requireInPlace=true` and verify your prediction.
-3. **Plan a zero-downtime reindex.** Imagine your existing schema has `description` as `string` (a real mistake — should be `text_en`). Document the steps to fix this in production without any read-side downtime, using the blue/green alias swap in §2.9.3. List: what you create, what you populate, what you verify before the swap, and what your rollback command is.
-4. **Spin up Testcontainers.** Write a JUnit 5 test that starts a Solr 10 container with a custom configset, indexes 100 documents from a CSV, and asserts that a faceted query returns the expected bucket counts. Aim for the whole test to run in under 15 seconds.
+1. **Design a schema.** Pick a domain you know and write the fields. For each one, justify `indexed`, `stored` and `docValues`. Can you sort and facet on everything you need?
+2. **Predict the update path.** Pick a field from your schema. Would `{"set": …}` be in-place or atomic? Check with `update.partial.requireInPlace=true`.
+3. **Plan a reindex.** Your `description` field is a `string` and should be `text_en`. Write down what you create, what you check before moving the alias, what happens to writes in the meantime, and how you go back.
+4. **Write a real test.** Start Solr with Testcontainers, index 100 documents and assert the facet counts.
 
 ## 2.12 Chapter summary
 
-- Schemas are explicit contracts. Use managed-schema, disable schemaless in production, and choose `indexed/stored/docValues/multiValued` deliberately per field.
-- The text analysis chain (`Tokenizer + Filters`) is the most important relevance lever you have; keep index/query symmetric except for query-time synonym expansion.
-- Use `CloudSolrClient` for connections; batch with `add(Collection)` or use `ConcurrentUpdateJettySolrClient` for fire-and-forget throughput.
-- **Test against a real Solr.** Use `SolrContainer` from Testcontainers with the official `solr:10.0.0` image and a base-URL HTTP client. One `static` container per test class; clean the index in `@BeforeEach` rather than restarting.
-- Partial updates come in three flavors: **full replace** (default), **atomic** (server-side modifier maps — still a full reindex underneath), and **in-place** (genuine docValues-only update for single-valued numeric fields). Use `update.partial.requireInPlace=true` (SOLR-15150, Solr 8.9+) to fail fast when an in-place update would silently fall back to atomic.
-- Optimistic concurrency via `_version_` (`-1` = must not exist, `1` = must exist, `N` = exact match) composes freely with all three update flavors.
-- Reindex when index-time analysis, field types, codec, `luceneMatchVersion`, or `copyField` declarations change. Skip reindexing for query-time-only changes (synonyms!), new untouched fields, and `solrconfig.xml` knobs that don't affect storage.
-- Production reindexing is **blue/green with collection aliases**: build into a new collection, validate, atomically swap the alias, keep the old around for rollback. Read from your system of record when possible; `REINDEXCOLLECTION` is convenient but lossy for non-stored fields.
-- Decouple **durability** (hard commit, slow) from **visibility** (soft commit, fast). Never send `commit=true` from clients. Don't optimize.
-
----
+- Define every field yourself, and turn on only the structures it needs.
+- Use the same analyzer for indexing and searching. Apply synonyms only when searching.
+- Atomic updates reindex the whole document. In-place updates don't, but they need a specific field shape.
+- Reindex into a new collection, with writes paused, and check it before you move the alias.
+- Soft commits control visibility and hard commits control durability. Schedule both, and send neither from clients.

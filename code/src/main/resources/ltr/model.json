@@ -1,0 +1,19 @@
+{ "store": "v1",
+  "name": "shows_v1",
+  "class": "org.apache.solr.ltr.model.LinearModel",
+  "features": [
+    { "name": "originalScore" },
+    { "name": "titleMatch" },
+    { "name": "popularity" },
+    { "name": "rating" },
+    { "name": "isOngoing" }
+  ],
+  "params": {
+    "weights": {
+      "originalScore": 0.5,
+      "titleMatch":    1.2,
+      "popularity":    0.3,
+      "rating":        0.4,
+      "isOngoing":     1.0
+    }
+  } }

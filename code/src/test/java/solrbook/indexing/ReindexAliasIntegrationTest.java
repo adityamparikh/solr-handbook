@@ -3,9 +3,15 @@
 package solrbook.indexing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
 import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.client.solrj.request.SolrQuery;
+import org.apache.solr.common.SolrInputDocument;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -31,36 +37,63 @@ class ReindexAliasIntegrationTest {
     solr.commit(V1);
   }
 
-  private long count(String collectionOrAlias) throws Exception {
-    return solr.query(collectionOrAlias, new SolrQuery("*:*").setRows(0))
-        .getResults()
-        .getNumFound();
+  private boolean served(String id) throws Exception {
+    return solr.query(ALIAS, new SolrQuery("id:" + id).setRows(0)).getResults().getNumFound() == 1;
+  }
+
+  /** Records whether writes were paused for the copy and resumed afterwards. */
+  private static final class RecordingWriters implements BlueGreenReindex.Writers {
+    final List<String> calls = new ArrayList<>();
+
+    @Override
+    public void pause() {
+      calls.add("pause");
+    }
+
+    @Override
+    public void resume() {
+      calls.add("resume");
+    }
   }
 
   @Test
-  void blueGreenReindexAndAliasSwap() throws Exception {
-    // 1. Alias starts on the old collection; the app only ever talks to the alias.
+  void aliasMovesOnlyAfterACompleteCopy() throws Exception {
     AliasSwap.pointAliasAt(solr, ALIAS, V1);
-    assertEquals(30, count(ALIAS));
-
-    // 2. Build the new collection in parallel (same schema here; in real life this is
-    //    where the schema change happens).
     SolrTestHarness.createCollection(V2);
     ShowsSchema.create(solr, V2);
 
-    // 3. Bulk copy with cursorMark paging.
-    long copied = BulkReindexer.reindex(solr, V1, V2);
-    assertEquals(30, copied);
+    // A stray document in the target makes the counts differ, so the swap must not happen.
+    SolrInputDocument stray = new SolrInputDocument();
+    stray.addField("id", "STRAY");
+    solr.add(V2, stray);
+    var writers = new RecordingWriters();
+    assertThrows(
+        IllegalStateException.class, () -> BlueGreenReindex.run(solr, writers, ALIAS, V1, V2));
+    assertEquals(List.of("pause", "resume"), writers.calls);
+    assertFalse(served("STRAY"), "alias must still serve the old collection");
 
-    // 4. Verify before swapping: doc counts must match (§2.9.5).
-    assertEquals(count(V1), count(V2));
+    solr.deleteById(V2, "STRAY");
+    BlueGreenReindex.run(solr, writers, ALIAS, V1, V2);
 
-    // 5. Atomic swap: re-issuing CREATEALIAS repoints the alias.
-    AliasSwap.pointAliasAt(solr, ALIAS, V2);
-    assertEquals(30, count(ALIAS));
+    // A document that exists only in V2 proves which collection the alias serves.
+    SolrInputDocument marker = new SolrInputDocument();
+    marker.addField("id", "ONLY-IN-V2");
+    solr.add(V2, marker);
+    solr.commit(V2);
+    assertTrue(served("ONLY-IN-V2"));
+    assertTrue(served("ST-001"));
 
-    // 6. One-line rollback works the same way.
-    AliasSwap.pointAliasAt(solr, ALIAS, V1);
-    assertEquals(30, count(ALIAS));
+    AliasSwap.pointAliasAt(solr, ALIAS, V1); // rollback
+    assertFalse(served("ONLY-IN-V2"));
+  }
+
+  @Test
+  void reindexCopiesEveryPage() throws Exception {
+    String target = "shows_paged";
+    SolrTestHarness.createCollection(target);
+    ShowsSchema.create(solr, target);
+    // 30 documents in pages of 1000 always ends on an empty page, which must not be sent.
+    assertEquals(30, BulkReindexer.reindex(solr, V1, target));
+    assertEquals(30, BlueGreenReindex.count(solr, target));
   }
 }

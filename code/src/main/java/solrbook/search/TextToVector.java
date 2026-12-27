@@ -22,10 +22,10 @@ public final class TextToVector {
 
   /** Solr 10 class names; in Solr 9.8/9.9 these live under {@code org.apache.solr.llm.*}. */
   public static final String QPARSER_CLASS =
-      "org.apache.solr.languagemodels.textvectorisation.search.TextToVectorQParserPlugin";
+      "org.apache.solr.languagemodels.search.TextToVectorQParserPlugin";
 
   public static final String URP_CLASS =
-      "solr.languagemodels.textvectorisation.update.processor.TextToVectorUpdateProcessorFactory";
+      "solr.languagemodels.update.processor.factory.TextToVectorUpdateProcessorFactory";
 
   private TextToVector() {}
 

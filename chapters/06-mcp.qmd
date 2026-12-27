@@ -1,391 +1,151 @@
-# Solr MCP — Exposing Solr to LLM agents
+# Solr MCP: letting an assistant search
 
-> **What this chapter covers and why it matters.** A search engine is only as useful as the questions you can ask it. Chapters 2–3 taught you how to write Solr queries by hand; Chapter 5 taught you how to make the answers better. This chapter is about *removing the hand altogether*: standing up an MCP (Model Context Protocol) server in front of Solr so an LLM agent — Claude, GitHub Copilot, Cursor, JetBrains AI Assistant, any MCP client — can call Solr operations as tools using natural language. The shows collection you've built across the book becomes a thing your AI assistant can search, index into, and reason over.
+> **In this chapter.** How to put Solr behind the Model Context Protocol, so that an AI assistant can answer questions from your collection. You will see what the protocol is made of, connect a real assistant to the `shows` collection, lock it down, and learn how to design tools a model uses well.
 >
-> **Prerequisites:** Chapter 2 (you must understand what a collection, schema, and field type are), Chapter 3 (the parser and parameter surface the MCP server's `search` tool wraps), and Chapter 4 (the SolrCloud topology the MCP server connects to). Chapter 5 is helpful but not required — the MCP server doesn't yet expose LTR or signals tools, though §6.10 sketches what those would look like.
+> **You need:** Chapter 2 for collections and schemas, and Chapter 3 for queries.
 >
-> **You will learn:** What [MCP](https://modelcontextprotocol.io) is and why Solr is a natural fit; the architecture of the [Apache Solr MCP Server](https://github.com/apache/solr-mcp) ([Spring AI MCP](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html) + SolrJ); the four MCP primitives — `@McpTool`, `@McpResource`, `@McpPrompt`, `@McpComplete` — and what each one is for; the STDIO vs HTTP transport tradeoff; how to wire the server into Claude Desktop, Claude Code, VS Code, Cursor, and JetBrains IDEs; how to layer OAuth2 authentication and input-validation hardening on top of HTTP mode (and why STDIO needs none); how to get traces, logs, and metrics with the [LGTM observability stack](https://github.com/grafana/docker-otel-lgtm); how the server ships as both a JVM image (via [Jib](https://github.com/GoogleContainerTools/jib)) and a [GraalVM](https://www.graalvm.org/) native image; and how to think about designing your own MCP primitives for LLM consumption.
->
-> **What you should not skip:** §6.5 (the shows-collection quick start — the smallest end-to-end loop), §6.3 (the four primitives — the entire user-visible API of any MCP server), and §6.10 (tool design — the difference between "an MCP server that exists" and "an MCP server an LLM uses well").
+> **Don't skip:** §6.7 if the server will be reachable over a network, and §6.10 if you plan to write tools of your own.
 
-## 6.1 What MCP is and why Solr fits it
+## 6.1 What MCP is, and why Solr fits
 
-The **[Model Context Protocol](https://modelcontextprotocol.io)** (MCP) is an open standard from Anthropic, first published in November 2024 and adopted by Claude, OpenAI, Google, Microsoft, JetBrains, and others by mid-2025. It defines a simple JSON-RPC contract by which an LLM client (the *host*) can discover and invoke three kinds of server *primitives*, plus a typeahead *utility*, exposed by an external **server**:
+The **[Model Context Protocol](https://modelcontextprotocol.io)** (MCP) is an open standard for connecting AI assistants to other systems. An assistant that speaks it can use any server that speaks it.
 
-- **Tools** — callable functions with typed arguments and structured responses.
-- **Resources** — URI-addressable read-only data the client can fetch without invoking a tool.
-- **Prompts** — reusable, parameterised prompt templates that surface in clients as slash-commands.
-- **Completions** — typeahead suggestions for prompt arguments and resource-URI variables. (Strictly, the spec files completion under server *utilities* rather than primitives — but Spring AI gives it an annotation of equal rank, so this book treats it as the fourth member of the family.)
+![Why a shared protocol helps. Connectors multiply without one and add up with one.](figures/06-mcp/why-mcp){#fig-06-why-mcp fig-alt="Without a shared protocol, three clients and three systems need nine connectors. With MCP each side implements the protocol once, so six are enough."}
 
-Think of it as a USB-C port for AI: one protocol, many capabilities, no per-vendor adapter. The specification, reference clients, and the protocol [Inspector](https://github.com/modelcontextprotocol/inspector) all live at [modelcontextprotocol.io](https://modelcontextprotocol.io).
-
-![The M×N integration problem and MCP's M+N answer: without a shared protocol every client needs a bespoke connector to every system; with MCP each client and each system implements one protocol once.](figures/06-mcp/mcp-why-mcp.png){#fig-06-why-mcp}
-
-For Solr specifically, the protocol is a near-perfect fit:
-
-- **Tools map cleanly to Solr operations.** "Search a collection," "list collections," "get the schema," "index a batch of documents," "create a collection" — every one is a verb-noun pair the protocol already knows how to express. The LLM doesn't need to know that the search verb under the hood becomes a `/select?q=...&fq=...&facet=true` URL; it sees a `search` tool with named parameters.
-- **Resources map cleanly to Solr metadata.** `solr://collections` returns the list of collections. `solr://shows/schema` returns the schema for the `shows` collection. The MCP client (and through it, the LLM) can read these *without invoking a tool* — a cheap, side-effect-free way to ground the model in the corpus.
-- **Solr's strengths line up with where LLMs are weak.** LLMs hallucinate facets; Solr returns real counts. LLMs guess at synonyms; Solr's analyzer chain knows them. LLMs invent IDs; Solr enforces a `uniqueKey`. Putting Solr behind an MCP tool lets the LLM stop guessing and start retrieving.
-
-The natural-language gain is concrete. Instead of writing:
+Solr is good at what language models are bad at. A model invents counts, and Solr counts. A model makes up ids, and Solr returns real ones. Put the two together, and instead of writing this:
 
 ```text
-q=title:"stranger things" AND genres:sci-fi
-&fq=platforms:Netflix
-&fq=release_year:[2015 TO 2026]
-&facet=true&facet.field=genres
-&sort=rating desc
-&rows=10
+q=title:"stranger things"&fq=genres:sci-fi&fq=platforms:Netflix
+&fq=release_year:[2015 TO *]&facet=true&facet.field=genres&sort=rating desc
 ```
 
-a user can ask their assistant:
+someone can ask:
 
-> *"Find Netflix sci-fi shows with 'stranger things' in the title released since 2015, break down by genre, and sort by rating."*
+> *"Find Netflix sci-fi shows since 2015 with 'stranger things' in the title. Break them down by genre and sort by rating."*
 
-The LLM, using the Solr MCP Server, picks the right tool, fills in the parameters, runs the query, and presents the results — citing the actual documents. The user never sees the URL.
+The model picks the tool and fills in the parameters, Solr does the searching, and the answer rests on documents that exist.
 
-### 6.1.1 Skills vs. MCP — different layers of the agent stack
+### 6.1.1 Skills and MCP
 
-A common point of confusion in 2026 is how MCP relates to *agent skills* (such as Claude's `SKILL.md` files). They are not competitors; they occupy different layers of the agent stack. A **skill** is instructions *for the model* — a folder holding a `SKILL.md` playbook (plus optional scripts) that teaches the model *how to approach a task*. It loads by progressive disclosure: only its name and one-line description sit in the context window until a task matches, at which point the body is pulled in. It runs inside the agent's own environment, at the same trust level as the local filesystem. **MCP**, by contrast, is a protocol for *calling external systems* — a client/server contract over JSON-RPC in which the model invokes a typed, schema-validated tool that runs in a separate process or container, across a network or process boundary, with OAuth2 in HTTP mode.
+Assistants can also load **skills**, which are written instructions for a kind of task. The two work together: a skill tells the model *how* to search well, and MCP lets it *do* the search.
 
-The one-line distinction: **a skill teaches the model the playbook; MCP gives it the hands to run the play.** They compose. A "search Solr well" skill can encode your house conventions — *always read the schema first, prefer `fq` over `q` for facets, never let `rows` exceed 100* — and then drive the `solr-mcp` `search` tool to execute them against a live cluster. The skill supplies the judgment; MCP supplies the verified retrieval.
+![A skill tells the model how to search well, and MCP lets it run the search.](figures/06-mcp/skills-vs-mcp){#fig-06-skills-vs-mcp fig-alt="A skill is a playbook loaded into the model. MCP is the connection that lets the model act on a live Solr. The skill says read the schema first, and MCP carries out the call."}
 
-| | Skill | MCP |
-|---|---|---|
-| **What it is** | A folder of `SKILL.md` + scripts | A client/server protocol over JSON-RPC |
-| **Loading** | Progressive disclosure — name + description (~tens of tokens); body on match | Tool schemas loaded per server (often 1k–10k+ tokens up front) |
-| **Runtime** | Inside the agent's environment; no extra process | A separate process / container with its own runtime and dependencies |
-| **Invocation** | The model reads `SKILL.md` and follows the steps | The model calls a typed tool; arguments are JSON-Schema-validated |
-| **Trust boundary** | Same trust as the local filesystem | A network / process boundary; OAuth2 in HTTP mode |
+## 6.2 The Apache Solr MCP Server
 
-: How agent skills and MCP differ across what they are, how they load, where they run, how they are invoked, and their trust boundary. {#tbl-06-skills-vs-mcp}
+The [Apache Solr MCP Server](https://github.com/apache/solr-mcp) is a small Spring Boot application. It speaks MCP to the assistant and SolrJ to your cluster. It keeps no data, and Solr needs no changes. To Solr, it is just another client.
 
-![Skills and MCP are different layers of the agent stack: a skill is the playbook loaded into the model (what to do), while MCP is the hands that execute it against a live system (how to act). The bottom row shows the two working together — a Solr skill driving a solr-mcp tool call against a live cluster.](figures/06-mcp/mcp-skills-vs-mcp.png){#fig-06-skills-vs-mcp}
+![The Solr MCP server between its clients and an unmodified Solr cluster.](figures/06-mcp/mcp-architecture){#fig-06-mcp-architecture fig-alt="Clients speak MCP to a Spring Boot server built on Spring AI. The server speaks SolrJ to an ordinary Solr cluster and keeps no state of its own."}
 
-## 6.2 The Apache Solr MCP Server: architecture
+The project is young, and hasn't had a release yet, so you build it yourself. This chapter describes its main branch in December 2026. Expect names and numbers to change, and the ideas to last.
 
-The reference implementation we cover here is the **[Apache Solr MCP Server](https://github.com/apache/solr-mcp)**, an Apache 2.0 project that ships a small Spring Boot application exposing Solr operations as MCP tools, resources, prompts, and completions. The code is laid out by Solr concern — each subpackage owns its primitives:
+## 6.3 The four building blocks
 
-```text
-org.apache.solr.mcp.server
-├── Main.java                        // Spring Boot entry point, profile-driven
-├── collection/CollectionService     // list/create/stats/health-collection + completions
-├── indexing/IndexingService         // index-json / -csv / -xml + index-data prompt
-├── schema/SchemaService             // get-schema, add-fields, add-field-types + prompts
-├── search/SearchService             // search + search-collection prompt
-└── util/PromptNames, PromptText     // centralised prompt names + template bodies
-```
+An MCP server offers four kinds of things. The easiest way to tell them apart is to ask **who decides to use them**.
 
-The component graph:
+![The four building blocks, sorted by who triggers them and whether they reach Solr.](figures/06-mcp/mcp-primitives){#fig-06-primitives fig-alt="The four MCP primitives by who triggers them: the model calls tools, the app reads resources, and the user picks prompts and gets completions."}
 
-![Solr MCP architecture: an MCP client (Claude Desktop, Claude Code, Cursor, MCP Inspector) talks the protocol to the Spring AI MCP server, which uses SolrJ — the official Java client — to reach an existing Apache Solr cluster.](figures/06-mcp/mcp-architecture.png){#fig-06-mcp-architecture}
+- **Tools** are actions. The *model* decides to call them.
+- **Resources** are read-only data at an address. The *application* attaches them.
+- **Prompts** are ready-made requests. The *user* picks one, often as a slash command.
+- **Completions** suggest values, such as collection names, while the user types.
 
-Three layers, three responsibilities:
+### 6.3.1 Tools
 
-1. **Clients** speak MCP over either STDIO (stdin/stdout JSON-RPC) or HTTP (Streamable HTTP / SSE). They discover the tool list at connect time, then call tools by name with typed arguments. The client is responsible for showing tool calls and results to the user.
-2. **Server** is a Spring Boot application built on [**Spring AI MCP**](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html) (the protocol implementation), with each primitive implemented as a method on a Spring `@Service` annotated `@McpTool` / `@McpResource` / `@McpPrompt` / `@McpComplete`. Spring AI handles JSON-RPC, transport, schema generation, and serialisation. The server uses **SolrJ** (the same client library from §2.6) to talk to Solr.
-3. **Solr** is your existing cluster — the one from Chapter 4. The MCP server is a separate process; it talks to Solr over HTTP just like any other application.
+The server has tools for searching (`search`), indexing (`index-json-documents` and others), looking around (`list-collections`, `list-fields`, `get-schema`, `check-health`) and changing things (`create-collection`, `add-fields`). The [project README](https://github.com/apache/solr-mcp#tools) has the full list.
 
-The MCP server adds zero Solr-side state. It's a pure facade. You can run it as a sidecar to your Solr cluster, as a separate deployment in the same Kubernetes namespace, or — for local development — on your laptop talking to a [Docker](https://www.docker.com/) Compose Solr.
-
-## 6.3 The four MCP primitives
-
-Every MCP server is built from the three server primitives — tools, resources, prompts — plus the completion utility. The [Spring AI MCP server reference](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-annotations-server.html) maps one annotation to each of the four:
-
-| Primitive | Annotation | What the LLM sees | What the user sees |
-|---|---|---|---|
-| **Tool** | `@McpTool` | A callable function with typed args and a structured return. The LLM picks it based on the description. | The model invokes it; client surfaces the call + result inline. |
-| **Resource** | `@McpResource(uri = "…")` | A URI-addressable read-only blob. Read without a tool call, cheap, side-effect-free. | The client can `read` it or attach it as context. |
-| **Prompt** | `@McpPrompt(name = "…")` | A reusable, parameterised prompt template. | Surfaces as a slash-command or "prompt picker" in the client UI. |
-| **Completion** | `@McpComplete(prompt = … \| uri = …)` | Typeahead suggestions for a prompt arg or a resource-URI variable. | Powers the dropdown when the user types into a prompt arg or URI picker. |
-
-: The four MCP primitives — tool, resource, prompt, completion — with the Spring AI annotation, what the LLM sees, and what the human user sees in the client UI. {#tbl-06-mcp-primitives}
-
-Tools are the only primitive the LLM *invokes*. Resources and prompts can be invoked *or* surfaced for the user to choose. Completions are pure UX glue — they exist to make the other three pleasant to use from a typeahead picker. Pin this table; it's the conceptual surface of every MCP server you'll meet.
-
-The same four primitives, organised by *who drives each one* — the model, the application, or the user — and which ones actually reach Solr:
-
-![The four MCP primitives and how Solr MCP uses each: tools (model-controlled actions like search, indexing, and schema changes), resources (application-controlled read-only context such as `solr://{collection}/schema`), prompts (user-controlled templates), and completions (user-triggered typeahead).](figures/06-mcp/mcp-primitives.png){#fig-06-primitives}
-
-> **Snapshot warning.** The primitive counts and tables in this section — 11 tools, 2 resources, 6 prompts, 5 completions — describe the Apache Solr MCP Server **as of May 2026** (the 0.x line current at this book's first edition). The server is young and moving fast; treat every hard number in §6.3 as a snapshot, and `git log` the [server repository](https://github.com/apache/solr-mcp) for what has landed since. The *design* of each primitive — what makes a good tool, resource, prompt, or completion — is the durable content here.
-
-### 6.3.1 Tools — `@McpTool`
-
-The Solr MCP Server exposes the operations a Solr admin or app developer would otherwise drive through `curl`, the Admin UI, or SolrJ. Pin this table; it's the entire tool surface:
-
-| Tool | What it does | Maps to (Solr) | Behavior hint |
-|---|---|---|---|
-| `list-collections` | Return all collection names in the cluster. | Collections API: `LIST` | read-only |
-| `get-collection-stats` | Index stats, query performance, cache hit ratios, handler throughput for one collection. | `/admin/metrics` filtered to the collection | read-only |
-| `check-health` | Status + doc count + responsiveness — one-call "is this healthy?" | `/admin/ping` plus a `numDocs` query | read-only |
-| `create-collection` | Create a new collection (`name`, `configSet`, `numShards`, `replicationFactor`). | Collections API: `CREATE` | additive (`destructiveHint=false`), **not** idempotent |
-| `get-schema` | Field defs, field types, dynamic fields, copy fields, unique key. | Schema API: `GET /schema` | read-only |
-| `add-fields` | Append `<field/>` definitions to a collection's schema. | Schema API: `POST add-field` | additive (`destructiveHint=false`), **not** idempotent |
-| `add-field-types` | Append `<fieldType/>` definitions. | Schema API: `POST add-field-type` | additive (`destructiveHint=false`), **not** idempotent |
-| `search` | Full search: `query`, `filterQueries`, `facetFields`, `sortClauses`, `start`, `rows`. | `/select` via SolrJ `SolrQuery` | read-only |
-| `index-json-documents` | Bulk-index a JSON array string. Batches of 1,000, per-doc retry on failure. | Parsed server-side, indexed via SolrJ `add(Collection)` | idempotent (if docs carry stable IDs) |
-| `index-csv-documents` | Bulk-index a CSV string (first row = headers). | Parsed server-side, indexed via SolrJ `add()` | idempotent (same caveat) |
-| `index-xml-documents` | Bulk-index a Solr-style `<add><doc>...</doc></add>` XML string. | Parsed server-side, indexed via SolrJ `add()` | idempotent (same caveat) |
-
-: The eleven tools exposed by the Apache Solr MCP Server, what each does, the Solr API it maps to, and the read-only / additive / idempotent behavior hint attached at registration. {#tbl-06-tool-surface}
-
-The behavior-hint column is not folklore — those are real MCP **tool annotations** (`readOnlyHint`, `destructiveHint`, `idempotentHint`) attached at registration time so clients can show distinct UI ("this will modify state, confirm?") and the host LLM can reason about safety. They were added to the server in May 2026; the annotations themselves were introduced in the [MCP 2025-03-26 spec revision](https://modelcontextprotocol.io/specification/2025-03-26/changelog).
-
-A minimal Solr-style tool implementation:
+With [Spring AI](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html), a tool is an annotated Java method. This is a shortened version of `search`:
 
 ```java
 @Service
 public class SearchService {
 
     private final SolrClient solr;
-    public SearchService(SolrClient solr) { this.solr = solr; }
+
+    public SearchService(SolrClient solr) {
+        this.solr = solr;
+    }
 
     @McpTool(
         name = "search",
-        description = "Search a Solr collection with query, filters, facets, sorting, and pagination.",
-        annotations = @McpTool.McpAnnotations(readOnlyHint = true)
-    )
+        description = """
+            Search a Solr collection. Put yes-or-no conditions in filterQueries.
+            Call list-fields first to get the real field names.""",
+        annotations = @McpTool.McpAnnotations(readOnlyHint = true))
     public SearchResponse search(
-        @McpToolParam(description = "Solr collection to query", required = true)
-            String collection,
-        @McpToolParam(description = "Solr query string (q parameter). Defaults to *:*",
-                      required = false)
-            String query,
-        @McpToolParam(description = "Filter queries (fq parameter)", required = false)
-            List<String> filterQueries,
-        @McpToolParam(description = "Fields to facet on", required = false)
-            List<String> facetFields
-        // ... etc.
-    ) throws SolrServerException, IOException {
-        SolrQuery q = new SolrQuery(query != null ? query : "*:*");
-        if (filterQueries != null) filterQueries.forEach(q::addFilterQuery);
-        if (facetFields != null) {
-            facetFields.forEach(f -> { q.addFacetField(f); q.setFacet(true); });
+            @McpToolParam(description = "Collection to search") String collection,
+            @McpToolParam(description = "Solr query, default *:*", required = false)
+                String query,
+            @McpToolParam(description = "Filter queries (fq)", required = false)
+                List<String> filterQueries,
+            @McpToolParam(description = "Fields to count by", required = false)
+                List<String> facetFields)
+            throws SolrServerException, IOException {
+
+        SolrQuery q = new SolrQuery(query == null ? "*:*" : query);
+        if (filterQueries != null) {
+            filterQueries.forEach(q::addFilterQuery);
         }
-        QueryResponse rsp = solr.query(collection, q);
-        return SearchResponse.from(rsp);
+        if (facetFields != null) {
+            facetFields.forEach(q::addFacetField);
+        }
+        return SearchResponse.from(solr.query(collection, q));
     }
 }
 ```
 
-Spring AI generates the JSON-RPC schema from the parameter annotations, validates inputs against it, and serialises the response. You write Java; the framework handles MCP.
+The descriptions aren't comments. The model reads them to decide what to call and how, so they are the most important lines in the method. `readOnlyHint` tells the application that this tool changes nothing, so it may not need to ask the user first.
 
-#### The `search` tool, in detail
+Here is a question from start to finish:
 
-This is the tool an LLM calls most. The parameter shape:
+![One question from start to finish. Looking up the field names first keeps the model from inventing them.](figures/06-mcp/search-tool-call){#fig-06-search-tool-call fig-alt="The client reads the schema, so the model knows the real field names. The model calls the search tool, the server sends the query to Solr, and the model writes its answer from the result."}
 
-```text
-search(
-  collection:    string,       // required — e.g., "shows"
-  query:         string,       // optional — Solr q parameter; default "*:*"
-  filterQueries: string[],     // optional — fq parameters
-  facetFields:   string[],     // optional — facet.field
-  sortClauses:   [{item: string, order: "asc"|"desc"}],
-  start:         int,          // optional — pagination offset
-  rows:          int           // optional — result count; default 10
-) → {
-  numFound: int,
-  start:    int,
-  maxScore: float,
-  documents: [...],
-  facets:   { fieldName: { value: count, ... } }
-}
-```
+### 6.3.2 Resources
 
-What it does *not* expose: `defType` (parser selection), `qf`/`pf`/`mm`/`bq`/`boost` (eDisMax tuning from §3.2), `rq` (LTR rerank from §5.4), `fl` (field list), and `debugQuery`. The choice is deliberate: the server's job is to be a stable, narrow surface that an LLM can reliably call. Letting the LLM drive eDisMax tuning per request is a footgun. If you need that flexibility, configure the parser defaults in `solrconfig.xml` and let them apply universally — the LLM never has to know.
+`solr://collections` lists the collections, and `solr://shows/schema` returns the schema. The application can fetch them and hand them to the model without a tool call. Use a resource for background the model should have, and a tool for something it should do.
 
-> **Production tip — narrow tools, broad config.** Resist the urge to expose every Solr knob as a tool parameter. Each parameter you expose is a chance for the LLM to set it incorrectly. Keep tool surfaces minimal and shape behavior via the collection's `solrconfig.xml` defaults. The model can still get great results — it just can't break things in novel ways.
+### 6.3.3 Prompts
 
-Putting tools and resources together, here is what actually happens when a user asks a question in plain English — note that the client reads the schema *resource* first, so the model builds the query from real field names instead of guessing:
-
-```{mermaid}
-%%| label: fig-06-search-tool-call
-%%| fig-cap: "An end-to-end search: the client reads the schema resource so the model uses real field names, then calls the search tool; the server validates the arguments, queries Solr through SolrJ, and the model summarises the structured result in natural language."
-sequenceDiagram
-    actor U as User
-    participant L as LLM client
-    participant M as Solr MCP server
-    participant S as Apache Solr
-    U->>L: Top 5 sci-fi shows from the 90s
-    L->>M: read resource solr://shows/schema
-    M->>S: GET schema (SolrJ)
-    S-->>M: field names and types
-    M-->>L: schema (genres, release_year, rating...)
-    L->>M: call search tool (query, filterQueries, facetFields, sortClauses)
-    M->>M: validate args against JSON-Schema
-    M->>S: SolrJ query
-    S-->>M: documents and facet counts
-    M-->>L: structured result (numFound, documents, facets)
-    L-->>U: natural-language summary, citing documents
-```
-
-### 6.3.2 Resources — `@McpResource`
-
-A resource is a URI-addressable, read-only blob. Resources let an MCP client *ground* the LLM in cheap, side-effect-free context without spending a tool call.
-
-| Resource URI | Resource name | MIME type | Content |
-|---|---|---|---|
-| `solr://collections` | `solr-collections` | `application/json` | JSON list of collection names. |
-| `solr://{collection}/schema` | `solr-collection-schema` | `application/json` | JSON schema dump for `{collection}`. |
-
-: The two MCP resources, each declared with `@McpResource(uri = …, name = …, mimeType = "application/json")`. The stable `name` is what clients show in the resource picker; the `uri` is what they `read`. {#tbl-06-resources}
-
-URI templates use [RFC 6570](https://datatracker.ietf.org/doc/html/rfc6570) syntax. Spring AI binds the path variables to method parameters by name:
-
-```java
-@McpResource(
-    uri = "solr://{collection}/schema",
-    description = "JSON schema dump for the named collection."
-)
-public SchemaResponse schemaFor(String collection) throws Exception {
-    return schemaService.getSchema(collection);
-}
-```
-
-The collection URI variable is what powers the `@McpComplete` typeahead in §6.3.4. The client never has to guess collection names; it asks the server.
-
-> **Tool vs Resource — when each wins.** Use a *tool* when the LLM needs to invoke an action with structured arguments and reason about the result (`search`, `index-json-documents`). Use a *resource* when the client can fetch the data ahead of time, attach it to the conversation, or surface it to the user in a side panel — without involving the model. Schema introspection is the canonical resource: cheap, side-effect-free, frequently needed as context.
-
-### 6.3.3 Prompts — `@McpPrompt`
-
-A prompt is a reusable, parameterised prompt template that surfaces in clients as a slash-command. The user types `/setup-collection` in Claude Desktop or MCP Inspector; the server returns a prompt that points the LLM at the right tools in the right order.
-
-The Solr MCP Server exposes six prompts, one per common workflow:
-
-| Prompt | Args | What it scripts |
-|---|---|---|
-| `explore-collections` | — | "List the collections; for each, fetch its schema and stats; summarise the cluster." |
-| `setup-collection` | `name`, `purpose` (optional) | "Create a collection with the configset and shard/replica defaults the server uses, then add the fields that match the `purpose`." |
-| `view-schema` | `collection` | "Read the `solr://{collection}/schema` resource and explain the field types, multi-valued fields, and unique key." |
-| `design-schema` | `collection`, `datasetDescription`, `sampleDocument` (optional) | "Given this dataset description, propose `add-fields` and `add-field-types` calls; explain the trade-offs." |
-| `index-data` | `collection`, `format` (json/csv/xml), `sample` (optional) | "Walk the user through `index-{format}-documents`, including batching, dry runs, and verification." |
-| `search-collection` | `collection`, `question` | "Translate the user's natural-language `question` into a `search` tool call; cite the documents returned." |
-
-: The six built-in MCP prompts, the arguments each one takes, and the multi-tool workflow each one directs the LLM to follow. {#tbl-06-prompts}
-
-All six prompts (and the completions in §6.3.4) landed together in a single change — the server's prompt-and-completion layer is its newest surface, added on top of the tool/resource core. Each `@McpPrompt` also carries a human-readable `title` (e.g. *"Set up a new Solr collection"*) that clients render in the prompt picker, and an `@PreAuthorize("isAuthenticated()")` guard so that in HTTP mode (§6.7.2) an unauthenticated caller can't even enumerate the workflows. The prompt **names** are centralised in a `PromptNames` utility and the template bodies in `PromptText`, so the prompt strings and the `@McpComplete` bindings that reference them (§6.3.4) can never drift apart.
-
-Each prompt returns a `String` that the framework wraps as a single user-role `PromptMessage`. The templates *don't* do the work themselves — they instruct the LLM which tools to call, in what order, with which arguments. They are the seams that let a single user gesture (`/index-data shows json`) compose into a sequence of MCP tool calls.
+A prompt packages a workflow. `search-collection`, `design-schema` and `index-data` are examples. The method only returns text, which tells the model which tools to use and in what order:
 
 ```java
 @McpPrompt(name = "setup-collection",
-           description = "Create a collection and walk through field setup for a given purpose.")
+           description = "Create a collection and set up its fields for a purpose.")
 public String setupCollection(
-    @McpArg(description = "Collection name") String name,
-    @McpArg(description = "What this collection is for") Optional<String> purpose
-) {
+        @McpArg(description = "Collection name") String name,
+        @McpArg(description = "What it is for") String purpose) {
     return """
-        Create a Solr collection named '%s' using the default configset '%s', \
-        %d shards, %d replicas. Then propose `add-fields` calls suitable for: %s. \
-        After each step, confirm before proceeding.
-        """.formatted(name, DEFAULT_CONFIGSET, DEFAULT_NUM_SHARDS,
-                      DEFAULT_REPLICATION_FACTOR, purpose.orElse("general use"));
+        Create a Solr collection named '%s'. Then propose add-fields calls
+        suitable for: %s. Ask before each change.
+        """.formatted(name, purpose);
 }
 ```
 
-The body interpolates the live `DEFAULT_CONFIGSET` / `DEFAULT_NUM_SHARDS` / `DEFAULT_REPLICATION_FACTOR` constants so the prompt text cannot drift from the tool's defaults — a real bug class when prompt text duplicates tool config.
+### 6.3.4 Completions
 
-> **Tool vs Prompt — when each wins.** A *tool* is what the LLM calls. A *prompt* is what the *user* invokes (typically as a slash-command) to *direct the LLM* to call the right tools. If you find yourself writing a tool whose body composes several other tools in a specific order, that's a prompt: lift the orchestration up so the user can trigger it directly and the LLM can pick the steps.
+Completions fill in collection names as a person types an argument. They are for people. A model calls `list-collections` instead.
 
-### 6.3.4 Completions — `@McpComplete`
+## 6.4 Two ways to run it
 
-A completion is a typeahead provider. It does not invoke anything; it suggests values for a prompt argument or a resource-URI variable as the user types. Clients with prompt pickers or resource pickers (MCP Inspector is the canonical one) hit `completion/complete` and render the suggestions in a dropdown.
+![The two transports. The choice decides whether the server has a network port, and so whether it needs a login.](figures/06-mcp/mcp-transports){#fig-06-transports fig-alt="In STDIO mode the client starts the server as its own child process with no network port. In HTTP mode one server listens for many clients, and needs tokens and TLS."}
 
-The Solr MCP Server now ships **five** completions — every one of which suggests **collection names**, and every one of which delegates to the same underlying `completeCollection(prefix)` helper. They differ only in *where* they're bound. One is bound to a resource-URI variable; the other four are bound to the `collection` argument of the four prompts that take one:
+**Use STDIO** for yourself. The assistant starts the server on your computer and talks to it through standard input and output. There is no port and no login.
 
-| `@McpComplete` binding | Surface it powers | Argument completed |
-|---|---|---|
-| `uri = "solr://{collection}/schema"` | the schema **resource** template picker | `collection` |
-| `prompt = SEARCH_COLLECTION` | `/search-collection` slash-command | `collection` |
-| `prompt = INDEX_DATA` | `/index-data` slash-command | `collection` |
-| `prompt = VIEW_SCHEMA` | `/view-schema` slash-command | `collection` |
-| `prompt = DESIGN_SCHEMA` | `/design-schema` slash-command | `collection` |
+**Use HTTP** for a team. One server runs somewhere central and many people connect to it. It needs a login, encryption and monitoring, like any web service.
 
-: The five `@McpComplete` handlers. All complete collection names from the live cluster; they exist as separate handlers because MCP registers one completion per `(reference, argument-name)` pair — a resource handler does **not** transparently cover a prompt argument of the same name. {#tbl-06-completions}
+> **Production tip: print nothing in STDIO mode.** Standard output *is* the connection. One stray log line or startup banner breaks it. This is the first thing to check when a client disconnects right after starting.
 
-The single shared implementation — five thin `@McpComplete` wrappers, one per binding, all delegating to one helper:
+## 6.5 Try it with the `shows` collection
 
-```java
-@McpComplete(uri = "solr://{collection}/schema")
-public List<String> completeForSchemaResource(CompleteRequest.CompleteArgument arg)
-        throws SolrServerException, IOException {
-    return completeCollection(arg);              // …and four more identical wrappers
-}
+You need Solr running with the seed catalog from §2.3, and Java 25 for the server. Build it:
 
-private List<String> completeCollection(CompleteRequest.CompleteArgument arg)
-        throws SolrServerException, IOException {
-    if (!"collection".equals(arg.name())) return List.of();   // guard: only this argument
-    String prefix = arg.value() == null ? "" : arg.value().toLowerCase(Locale.ROOT);
-    return listCollections().stream()                          // same data path as the tool
-        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
-        .sorted()
-        .limit(MAX_COMPLETION_RESULTS)        // 100 — MCP completion budget
-        .toList();
-}
+```bash
+git clone https://github.com/apache/solr-mcp.git
+cd solr-mcp
+./gradlew build
 ```
 
-Three design points worth pinning:
-
-- **One handler per `(reference, argument-name)` pair** — the reason there are five wrappers and not one. MCP dispatches `completion/complete` by the *reference* being completed (a specific resource URI template, or a specific prompt) **and** the argument name. Binding to the `solr://{collection}/schema` resource does nothing for the `collection` argument of the `/search-collection` prompt; that's a different reference.
-- **Guard, sort, cap.** The argument-name check keeps the handler quiet if a prompt later grows a second argument. The MCP spec budgets a small list per request, so cap it — 100, sorted, prefix-filtered.
-- **Not everything gets a completion.** `setup-collection`'s `name` argument is deliberately *not* completed: it names a collection that does not exist yet, so suggesting existing names would be actively misleading. Completion is for picking from a known set, not for inventing a new value.
-
-> **Tool vs Completion — when each wins.** A *tool* is for the LLM. A *completion* is for the *client's typeahead UI*. They can be backed by the same underlying call; the distinction is who's consuming the result. If only your LLM ever needs the data, skip completion — `list-collections` already covers that. Add completion when a human user types into a picker — and add one *per surface*, because each prompt argument and each resource variable is its own MCP reference.
-
-That's the entire user-visible API: 11 tools, 2 resources, 6 prompts, 5 completions. No LTR tool, no signals tool, no `relatedness()` tool — yet. §6.10 covers how you'd add them.
-
-## 6.4 Transport modes: STDIO vs HTTP
-
-The server supports both MCP transports. They are not interchangeable; pick by deployment shape:
-
-![The two MCP transports. STDIO (right) co-locates an LLM client and the server in one process over stdin/stdout — simplest and single-user. HTTP (left) runs one long-lived server that many clients reach over Streamable HTTP.](figures/06-mcp/mcp-transports.png){#fig-06-transports}
-
-| | STDIO | HTTP |
-|---|---|---|
-| **How it works** | Server runs as a child process of the client; communicates via stdin/stdout JSON-RPC | Server runs as a long-lived web service on port 8080; clients connect over HTTP/SSE |
-| **Best for** | Local AI clients on a developer laptop (Claude Desktop, VS Code, JetBrains) | Multi-client, remote-team, or in-cluster deployments; [MCP Inspector](https://github.com/modelcontextprotocol/inspector) debugging |
-| **Authentication** | OS-level process isolation — the client launches the server, so the server inherits the user's identity | OAuth2 with JWT validation (Auth0, Keycloak, Okta, any OIDC provider) |
-| **Network exposure** | None — never listens on a port | Listens on 8080; behind a firewall and TLS in production |
-| **Observability** | Not supported (stdout is the protocol stream) | [OpenTelemetry](https://opentelemetry.io/) → LGTM stack (Grafana, Tempo, Loki, Mimir) |
-| **Lifecycle** | Lives as long as the client process | Long-lived; scale horizontally |
-| **Native-image variant** | Available — sub-second startup, no JVM | Available — same |
-
-: Side-by-side comparison of the STDIO and HTTP MCP transport modes across deployment shape, authentication, network exposure, observability, and lifecycle. {#tbl-06-transport-modes}
-
-**Use STDIO when** your Solr cluster is local or in the same private network and a single developer is the only consumer. The client owns the server's lifecycle, so there's no orphan process to manage.
-
-**Use HTTP when** you have multiple users sharing one Solr cluster (a team's internal search assistant), when you need OAuth2, when you need traces and metrics, or when you want to deploy the MCP server in Kubernetes alongside the SolrCloud cluster from §4.12.
-
-> **Why no observability on STDIO?** The MCP STDIO protocol uses stdout as the wire. Anything else printed there — log lines, trace exporters, a JVM banner — corrupts the protocol stream, so the server suppresses all stdout output in STDIO mode. This constraint reaches further than you'd expect; it also dictates how the container image is built (§6.9.3).
-
-> **Debugging tip — point [MCP Inspector](https://github.com/modelcontextprotocol/inspector) at HTTP mode.** Inspector is the protocol-level browser for MCP: it lists every tool, resource, prompt, and completion the server exposes, shows the JSON schemas, lets you call them with arbitrary inputs, and dumps the JSON-RPC traffic. Always exercise a new tool/prompt/completion in Inspector against HTTP mode before touching a real client — you'll see the schema and error responses without an LLM in the loop.
-
-## 6.5 Quick start with the `shows` collection
-
-End-to-end: from "Solr is running" to "Claude is searching `shows`" in about two minutes. Assumes a SolrCloud cluster from Chapter 4 reachable at `http://localhost:8983/solr/` with the `shows` collection populated using the seed data from §2.3.
-
-**Step 1 — Run the MCP server in STDIO mode** via Docker. The server runs as a child of the MCP client, so you don't actually invoke `docker run` directly; you configure the client to do so.
-
-**Step 2 — Configure Claude Desktop.** Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS (or `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
-
-```json
-{
-  "mcpServers": {
-    "solr-shows": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-e", "SOLR_URL=http://host.docker.internal:8983/solr/",
-        "ghcr.io/apache/solr-mcp:latest"
-      ]
-    }
-  }
-}
-```
-
-The `-i` flag keeps stdin open for the JSON-RPC stream. `host.docker.internal` reaches the host machine from inside the container; Linux users add `--add-host=host.docker.internal:host-gateway` to the args.
-
-For a local development build (cloned `apache/solr-mcp`, ran `./gradlew build`), point at the JAR instead of the Docker image:
+Then tell your assistant about it. For Claude Desktop, edit `claude_desktop_config.json` and restart the application:
 
 ```json
 {
@@ -399,394 +159,122 @@ For a local development build (cloned `apache/solr-mcp`, ran `./gradlew build`),
 }
 ```
 
-The `java -jar` form is faster on cold start (no container layer) and lets you iterate on the server's Java code without rebuilding an image — the right shape for contributors and for plugging in a snapshot build.
+Now ask:
 
-Restart Claude Desktop. The Solr tools appear in the tool drawer.
+> *"What collections are available in Solr?"*
+>
+> The model calls `list-collections`.
 
-### Verifying the server with MCP Inspector
+> *"Which Netflix sci-fi shows since 2015 do we have?"*
+>
+> It calls `search` with the filters `platforms:Netflix`, `genres:sci-fi` and `release_year:[2015 TO *]`, and finds one: *Stranger Things*.
 
-Before sending the first query through Claude, it's worth confirming the server is exposing the tools you expect. [`@modelcontextprotocol/inspector`](https://github.com/modelcontextprotocol/inspector) launches the same STDIO command Claude Desktop will and renders the protocol surface in a browser:
+> *"Break all sci-fi shows down by platform."*
+>
+> It searches again with `facetFields=["platforms"]` and reads the counts.
+
+The next picture is from a different sample collection. The first search finds nothing, because the model guessed `Amazon Prime`. It then counts the values in the platform field, sees `Amazon Prime Video`, and tries again. Good tools make that kind of recovery possible.
+
+![Claude Desktop recovering from a wrong guess by counting the values in the field.](figures/06-mcp/02-claude-desktop.png){#fig-06-mcp-claude-desktop fig-alt="A conversation asking for comedies on Amazon Prime. The first search returns nothing. The assistant facets on the platform field, finds the value Amazon Prime Video, searches again and lists five shows."}
+
+To see what the server offers without a model in between, point the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) at it. It lists every tool and lets you call them by hand:
 
 ```bash
 npx @modelcontextprotocol/inspector \
     java -jar /path/to/solr-mcp/build/libs/solr-mcp-1.0.0-SNAPSHOT.jar
 ```
 
-It opens on `localhost:6274` showing the connected server, the full tool list, and a form for each tool that lets you call it directly and see the raw JSON response — exactly the surface the LLM will see.
+## 6.6 Other assistants
 
-![MCP Inspector v0.21.2 connected to the local `solr-mcp` server. Left: STDIO transport, the `java -jar` command that launches the server, and the connection state (`Connected`, server name `solr-mcp`, version 1.0.0). Middle: the tool list (`index-xml-documents`, `add-field-types`, `add-fields`, `get-schema`, …) and the recent-call history. Right: the form for the `search` tool, populated with `collection=shows`, plus the tool annotations (`Read-only ✓`, `Destructive ✗`) that drive client-side safety prompts.](figures/06-mcp/01-inspector.png){#fig-06-mcp-inspector}
-
-The Inspector is the fastest way to debug a misbehaving tool or to validate annotation changes (e.g., flipping `Destructive` to `true` for a new write tool) before they reach an LLM.
-
-**Step 3 — Try it out.** In the Claude Desktop chat:
-
-> *"What collections are available in Solr?"*
-> → Claude calls `list-collections`, gets `["shows", "shows_signals", "shows_signals_aggr"]`, and lists them.
-
-> *"Show me the schema for the shows collection."*
-> → Claude reads the `solr://shows/schema` resource and summarises: `title` (text_en), `platforms` (string, multi-valued), `release_year` (pint), etc.
-
-> *"Search shows for Netflix sci-fi released after 2015. Sort by rating. Top 5."*
-> → Claude calls `search` with `collection="shows"`, `query="genres:sci-fi"`, `filterQueries=["platforms:Netflix", "release_year:[2015 TO *]"]`, `sortClauses=[{item:"rating", order:"desc"}]`, `rows=5`. Returns *Stranger Things*, *Black Mirror*, *Wednesday*, *Squid Game*, *The Witcher*.
-
-> *"Now break that down by genre."*
-> → Claude reissues the same query with `facetFields=["genres"]` and reads the bucket counts.
-
-> *"Add this show to the catalog: 3 Body Problem, Netflix, sci-fi, 2024, ongoing."*
-> → Claude composes a JSON document and calls `index-json-documents`. The new doc is queryable within seconds.
-
-A real session against the live `shows` collection looks like @fig-06-mcp-claude-desktop. Note how the LLM doesn't get it right on the first try — its initial filter `platform:"Amazon Prime"` returns zero results, so it issues a *facet* query against the `platform` field, discovers the actual value is `"Amazon Prime Video"`, and re-runs with the correct filter. The corrective loop is exactly what well-designed MCP tools enable: when a query returns nothing, the LLM has the tools (facets, schema reads) to figure out *why* and recover. (Sharp-eyed readers will notice this demo collection's schema differs from the book's seed schema in §2.3 — `platform` singular rather than `platforms`, capitalised genre values like `Comedy` rather than lowercase — because the screenshot session ran against the Solr MCP Server's own sample data. The field-discovery loop it demonstrates is the point, and it works identically against either schema.)
-
-![Claude Desktop turning a natural-language ask — *"give me comedies on amazon prime from my shows solr collection"* — into a chain of `search` tool calls. Claude first peeks at the schema, retries when its initial `platform:"Amazon Prime"` filter returns zero results, facets to discover the field value is actually `"Amazon Prime Video"`, then re-runs with `filterQueries=["platform:\"Amazon Prime Video\"", "genres:Comedy"]` and renders the five matches sorted by IMDb rating.](figures/06-mcp/02-claude-desktop.png){#fig-06-mcp-claude-desktop}
-
-The user never saw a Solr URL. The LLM never wrote `q=` or `fq=`.
-
-## 6.6 Client integration: Claude Desktop, Claude Code, VS Code, Cursor, JetBrains
-
-The MCP protocol is the same across clients; the configuration format isn't. Each client has its own config file or settings UI. The patterns repeat — `command + args` for STDIO, `type: "http" + url` for HTTP — so the table below is a quick reference and the per-client subsections below give the exact JSON.
-
-| Client | STDIO config file | HTTP config |
-|---|---|---|
-| Claude Desktop | `claude_desktop_config.json` | Settings → Connectors (native remote MCP); `mcp-remote` wrapper as the config-file fallback |
-| Claude Code | `.mcp.json` (project) or CLI `claude mcp add` | Same |
-| VS Code (Copilot) | `.vscode/mcp.json` (workspace) or `settings.json` (user) | `"type": "http"` URL (`"sse"` is the legacy transport) |
-| Cursor | `.cursor/mcp.json` (project) or Settings UI | URL-only config |
-| JetBrains IDEs | `.junie/mcp/mcp.json` (project) or Settings → AI Assistant → MCP Servers | Streamable HTTP |
-
-: Where each major MCP client (Claude Desktop, Claude Code, VS Code, Cursor, JetBrains) expects its STDIO config file and how it expresses an HTTP connection. {#tbl-06-client-config}
-
-### Claude Code (`.mcp.json`)
-
-The most common shape; put this at the root of your project:
-
-```json
-{
-  "mcpServers": {
-    "solr-shows": {
-      "type": "stdio",
-      "command": "docker",
-      "args": ["run", "-i", "--rm",
-               "-e", "SOLR_URL=http://host.docker.internal:8983/solr/",
-               "ghcr.io/apache/solr-mcp:latest"]
-    }
-  }
-}
-```
-
-For HTTP mode, swap the contents:
-
-```json
-{
-  "mcpServers": {
-    "solr-shows": {
-      "type": "http",
-      "url": "http://localhost:8080/mcp"
-    }
-  }
-}
-```
-
-If you'd rather not hand-edit the file, the `claude mcp add` CLI writes the same entry. These are the exact invocations the server's README documents — STDIO via Docker, STDIO via the local jar (with `SOLR_URL` passed through `-e`), and HTTP against an already-running server:
+Other clients take the same two things: a command for STDIO, or an address for HTTP. In Claude Code:
 
 ```bash
-# STDIO, Docker image (pass SOLR_URL into the container with docker's own -e)
-claude mcp add --transport stdio solr-mcp \
-    -- docker run -i --rm -e SOLR_URL=http://host.docker.internal:8983/solr/ \
-       ghcr.io/apache/solr-mcp:latest
+# STDIO
+claude mcp add solr-mcp -e SOLR_URL=http://localhost:8983/solr/ \
+    -- java -jar /path/to/solr-mcp-1.0.0-SNAPSHOT.jar
 
-# STDIO, local jar — the jar runs on the host, so plain localhost works.
-# `claude mcp add -e` sets the env of the java process directly (before the `--`).
-claude mcp add --transport stdio -e SOLR_URL=http://localhost:8983/solr/ solr-mcp \
-    -- java -jar /absolute/path/to/solr-mcp-1.0.0-SNAPSHOT.jar
-
-# HTTP, connect to a running server
+# HTTP
 claude mcp add --transport http solr-mcp http://localhost:8080/mcp
 ```
 
-### VS Code (`.vscode/mcp.json`)
-
-```json
-{
-  "servers": {
-    "solr-shows": {
-      "type": "http",
-      "url": "http://localhost:8080/mcp"
-    }
-  }
-}
-```
-
-(The server speaks Streamable HTTP, so the VS Code type is `"http"`; `"sse"` is the legacy transport.)
-
-### Cursor and JetBrains
-
-Cursor accepts a top-level `mcpServers` block in `.cursor/mcp.json`; JetBrains' Junie accepts the same block in `.junie/mcp/mcp.json` (user-level: `~/.junie/mcp/mcp.json`). Both clients handle OAuth2 automatically when present.
-
-> **Production tip — separate STDIO and HTTP server instances per team.** If your developers each connect via STDIO on their laptops *and* you also expose an HTTP MCP server for your CI bots and dashboards, run them as two separate deployments. They have different security postures (process isolation vs. OAuth2) and different observability surfaces (none vs. full LGTM). Don't dual-purpose one binary.
+The project has [guides](https://github.com/apache/solr-mcp/tree/main/docs/clients) for VS Code, Cursor, JetBrains, ChatGPT and others.
 
 ## 6.7 Security
 
-MCP has two transports with two completely different threat models. Treat them as different products that happen to share a codebase.
+### 6.7.1 STDIO: the operating system is the login
 
-### 6.7.1 STDIO: zero-auth by design, and that's correct
+The server runs on your computer, as you, and no one can reach it over the network. It needs no password of its own. It can do whatever its Solr user can do, though, so give it one with limited rights (§4.13).
 
-In STDIO mode the server is a child process of the MCP client. The client launches it, pipes JSON-RPC over stdin/stdout, and reaps it on exit. There is no socket, no listener, no port. Three properties fall out of that:
+### 6.7.2 HTTP: OAuth2
 
-- **No network attacker can reach the server.** It is not on the network. The only way to send it bytes is to be the parent process — which means being the user who launched the client.
-- **The server runs as the user.** The OS process model is the auth: the server inherits the user's UID/GID, file permissions, environment, and the kernel's process isolation. The user can already do anything the server can do; authenticating "the user" to "their own subprocess" would be theatre.
-- **No CORS, no CSRF, no rate limit needed.** Those defend HTTP endpoints. STDIO has none.
-
-That's why the chapter shows STDIO config like `docker run -i --rm …` with no token, no API key, no header. The MCP client (Claude Desktop, Claude Code, VS Code, Cursor, JetBrains) is the trust boundary. If a malicious extension can spawn a Docker container as the user, you've already lost — not because of MCP, but because untrusted code is running locally.
-
-The one STDIO-specific failure mode worth knowing: **anything the server prints to stdout corrupts the protocol stream**. Logs, banners, accidental `System.out.println` calls — they all become unparseable JSON-RPC and the client disconnects. The server suppresses console logging entirely in STDIO mode (an empty console pattern, no appenders in the stdio logging profile, banner off), and the same constraint drives the container-image choice in §6.9.3. STDIO doesn't need auth, but it does need stdout hygiene.
-
-### 6.7.2 HTTP: OAuth2 with JWT validation
-
-In HTTP mode the server becomes a network-exposed service: a listener on port 8080, addressable from any client that can reach it. That changes everything. The server now needs authentication, input validation, transport encryption, and CORS — i.e., all the things a regular web service needs, applied through the lens of the MCP protocol.
-
-The Solr MCP Server uses **OAuth2 with JWT validation**, layered on by [Spring Security](https://docs.spring.io/spring-security/reference/) and the Spring AI Community MCP Security module. Any OIDC-compliant provider works: [Auth0](https://auth0.com/), [Keycloak](https://www.keycloak.org/), [Okta](https://www.okta.com/), AWS Cognito, Google Identity Platform.
-
-Enable it with two environment variables (security is **on by default** in HTTP mode — the toggle `HTTP_SECURITY_ENABLED` exists so you can set it to `false` for local development, never to turn security on):
+Over HTTP the server is on the network, so every caller has to sign in. It accepts tokens from any OpenID Connect provider, such as Okta, Keycloak or Auth0:
 
 ```bash
 PROFILES=http
 OAUTH2_ISSUER_URI=https://your-provider.example.com/
-# HTTP_SECURITY_ENABLED=false   # local dev only
 ```
 
-(The variable is `HTTP_SECURITY_ENABLED`, which maps to the `http.security.enabled` property and defaults to `true` whenever the `http` profile is active — you set it to `false` only to *disable* auth for local debugging, never in production.)
+![The sign-in flow in HTTP mode. Clients that support it do all of this for you after the first 401.](figures/06-mcp/mcp-oauth2-flow){#fig-06-mcp-oauth2-flow fig-alt="The client is refused with 401, learns where to sign in, sends the user to log in, gets a token, and repeats the request with it. The server verifies the token."}
 
-The server then:
+Security is on by default in this mode. Turn it off only on your own computer. Tokens can carry `solr:read`, `solr:write` or `solr:admin`, so give most people only the first.
 
-1. Exposes **OAuth 2.0 Protected Resource Metadata** at `/.well-known/oauth-protected-resource` (per [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)), declaring `/mcp` as the protected resource and pointing clients at the authorization server. (The authorization-server metadata of [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414) is served by the IdP itself.)
-2. Rejects unauthenticated requests with `401 Unauthorized` and a `WWW-Authenticate` header pointing to the metadata endpoint.
-3. Validates incoming JWTs against the issuer's JWK set on every request — signature, `iss`, `exp`, `nbf`, and the `aud` claim against the resource indicator (per [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707)). The JWK set is fetched once and cached.
+### 6.7.3 A valid login is not a safe request
 
-Modern MCP clients (Claude Desktop via `mcp-remote`, Claude Code, VS Code, Cursor, JetBrains, MCP Inspector) all handle the OAuth2 flow transparently: when they hit the 401, they discover the authorization server, open a browser for user consent, exchange the authorization code for a token, and attach the token as `Authorization: Bearer ...` on every subsequent MCP request.
-
-The flow, end to end:
+Signing in proves *who* is asking. It says nothing about *what* they ask. The model writes the query, and the model can be mistaken, or misled by text it has read. `search` passes `q` and `fq` on to Solr, special syntax included.
 
-```{mermaid}
-%%| label: fig-06-mcp-oauth2-flow
-%%| fig-cap: "The OAuth2 discovery and JWT-validation flow an MCP client follows to authenticate against the HTTP-mode Solr MCP server through any OIDC provider."
-sequenceDiagram
-    participant Client as MCP Client
-    participant Server as Solr MCP Server
-    participant IdP as OAuth2 Provider
-    Client->>Server: connect to /mcp
-    Server-->>Client: 401 + WWW-Authenticate (protected-resource metadata URL)
-    Client->>Server: GET /.well-known/oauth-protected-resource
-    Server-->>Client: authorization server (IdP) location
-    Client->>IdP: discover /.well-known/oauth-authorization-server
-    IdP-->>Client: authorization endpoint, token endpoint
-    Client->>IdP: open browser for login + consent
-    IdP-->>Client: authorization code (via local callback)
-    Client->>IdP: exchange code for token
-    IdP-->>Client: access token (JWT)
-    Client->>Server: MCP request + Bearer JWT
-    Server->>IdP: validate JWT signature against JWK set (cached)
-    Server-->>Client: MCP response
-```
+If people you don't fully trust can use the server, add checks in front of Solr:
 
-> **Production tip — pin callback URLs in your IdP.** Each MCP client uses a different callback URL on `http://localhost:<port>/oauth/callback`. MCP Inspector uses port 6274; the `mcp-remote` bridge used by Claude Desktop uses 3334; the server's own direct flow uses 8080. Register all three patterns in your OAuth2 application's allowed callback list, or only the client you configured first will work.
+![Four checks, each beside the request it stops.](figures/06-mcp/input-validation){#fig-06-input-validation fig-alt="Signing in proves who is calling, not that the request is safe. Four checks stop parser injection, unknown fields, huge pages and odd collection names."}
 
-> **Production tip — even though it's local, TLS in production.** The `--allow-http` flag for `mcp-remote` exists for development. In production, the MCP server sits behind TLS just like any other HTTP service, and the callback URLs are `https://...`. The flag is forgiving but the security model isn't.
-
-### 6.7.3 Input validation: defending the tool surface
+- **Special parsers.** Refuse a `q` or `fq` that starts with `{!`, or allow only the parsers you know.
+- **Fields.** Sort and facet only on fields that exist and have `docValues`.
+- **Page size.** Cap `rows` and `start`.
+- **Collections.** Allow only the ones meant for this server.
 
-Authentication confirms *who* is calling. It does not confirm *what they're allowed to send*. An authenticated user — or an LLM acting on their behalf — can still craft a `search` tool call whose `query` parameter contains a Solr local-param that escalates privilege, or whose `filterQueries` reach into `_query_` or `_val_` blocks. Both transports need this layer; HTTP mode needs it more because the caller might not be running on the same machine as the data.
+> **Production tip: limit it in Solr too.** The surest limit is the one the server can't get around. Give it a Solr user that can only read, and only what it should (§4.13). Then a clever prompt can't delete anything, whatever the tools allow.
 
-What the server enforces today is deliberately thin: a 10 MB input-size cap on the JSON/CSV/XML document parsers, field-name sanitization on indexing, collection-existence checks on the stats and health paths, a blank-name check on `create-collection`, and `@PreAuthorize("isAuthenticated()")` on every tool in HTTP mode. The `search` tool passes `q`, `fq`, sort, facet, `start`, and `rows` through to Solr as given.
+### 6.7.4 Browser clients
 
-If your deployment faces anything beyond a trusted team, **you should add a validation layer** at the tool boundary. Four classes worth implementing, in priority order:
+A web page in someone's browser must not be able to call your server with their token. The server accepts only the Inspector's local address by default. Add others with `MCP_CORS_ALLOWED_ORIGINS`, and never use `*`.
 
-- **Local-param injection in `q`/`fq`.** Solr's `q={!parser ...}value` syntax lets the *first* characters of a query select an arbitrary parser. A `query` of `{!terms f=ssn}123,456,...` would dump SSN values regardless of what the tool's name says it does. Reject any `q`/`fq` that begins with `{!` unless the parser is on a small allowlist (typically `lucene`, `edismax`, `dismax`).
-- **Field-name allowlisting for `sortClauses` and `facetFields`.** Sorting on an arbitrary field can hit `docValues=false` fields and OOME the server. Faceting on the wrong field type can do the same. Validate each name against the live schema and reject unknowns with a clear MCP error rather than passing through to Solr.
-- **Pagination bounds.** `start ≥ 0`, `rows ≤ 1000`, `start + rows ≤ 50000`. Deep pagination is a known Solr footgun and an LLM that asks for `rows=1_000_000` should get a polite refusal, not a multi-gigabyte response.
-- **Collection-name format.** Validate against Solr's actual naming rules (alphanumeric + `_`, max length, no path traversal) before issuing any Solr call. Centralising this check means a path-traversal attempt in `get-schema` fails the same way as one in `index-csv-documents`.
+## 6.8 Seeing what it did
 
-Implement these as typed exceptions and Spring AI MCP translates them into structured JSON-RPC errors. The client sees `code: -32602, message: "invalid sort field 'private_field'"` instead of a stack trace, and the LLM can recover gracefully.
+In HTTP mode the server reports traces and metrics through OpenTelemetry. One question becomes one trace:
 
-### 6.7.4 CORS, on HTTP mode
+![A single tool call seen as a trace.](figures/06-mcp/observability){#fig-06-observability fig-alt="One tool call becomes a trace with nested spans. The Solr span takes most of the time, which tells you where to look."}
 
-The HTTP transport supports browser-based MCP clients (early versions of Inspector, future web hosts). That means CORS matters. Defaults out of the box:
+That answers the questions you will have: which tool did the model call, with which arguments, and was it Solr or something else that took so long?
 
-- Allowed origins: exactly `http://localhost:6274` and `http://127.0.0.1:6274` — MCP Inspector's proxy. The server deliberately uses strict origin lists, not wildcards (a wildcard origin can't legally combine with credentialed requests anyway). Other local tools — e.g. `mcp-remote` on port 3334 — are *not* covered by default; add them explicitly.
-- Configurable via the `MCP_CORS_ALLOWED_ORIGINS` env var as a comma-separated list when you need to grant a specific host.
+## 6.9 How it is built
 
-Defaulting to `*` (or omitting CORS entirely) on a service that holds an OAuth2 access token would let any web page in any tab silently call your MCP server with the user's token. The strict default is deliberate and conservative.
+If you write a server like this in Java, the [project's source](https://github.com/apache/solr-mcp) is a good model. Spring AI handles the protocol, Testcontainers runs the tests against several Solr versions, and a native image makes it start in well under a second. Startup matters in STDIO mode, because the server starts again with every session.
 
-> **Production tip — defence in depth, not authentication-or-validation.** OAuth2 + JWT confirms *who*. Input validation + CORS confirms *what*. You need both. A signed JWT does not make a malicious query safe; a validated query does not make an unauthenticated caller safe. The server applies both gates to every HTTP request.
+## 6.10 Designing tools a model uses well
 
-## 6.8 Observability with the LGTM stack
+This is the part that lasts, whichever server you use. You will want tools of your own, such as `similar-shows` (§3.6), `related-genres` (§5.5) or `pin-result` (§5.6). Each is one more annotated method. Five rules make the difference between tools that exist and tools that work.
 
-In HTTP mode, the server emits OpenTelemetry data — traces, metrics, logs — to any OTLP collector. The reference setup uses the **Grafana LGTM stack**: **L**oki for logs, **G**rafana for the UI, **T**empo for traces, **M**imir for metrics. Everything bundled in one `grafana/otel-lgtm` Docker container, perfect for local development; in production you'd point the same OTLP exporters at your existing observability backend.
+**1. One verb per tool.** `search` does one thing. `search-and-summarize` does two, and the model will get the second one wrong. Let it combine simple tools by itself.
 
-```{mermaid}
-%%| label: fig-06-observability
-%%| fig-cap: "Observability in HTTP mode: each tool call emits a span (with a SolrJ child span), structured logs, and metrics via OpenTelemetry, exported over OTLP to the LGTM stack, where Grafana stitches traces, logs, and metrics into one view."
-flowchart LR
-    subgraph Server["Solr MCP server (HTTP mode)"]
-        TOOL["per-tool-call span<br/>+ SolrJ child span<br/>+ logs + metrics"]
-    end
-    TOOL -->|OTLP| LGTM
-    subgraph LGTM["grafana/otel-lgtm"]
-        direction TB
-        LOKI[(Loki — logs)]
-        TEMPO[(Tempo — traces)]
-        MIMIR[(Mimir — metrics)]
-        GRAF[Grafana dashboards]
-        LOKI --> GRAF
-        TEMPO --> GRAF
-        MIMIR --> GRAF
-    end
-```
+**2. Leave little room for mistakes.** Every free-text parameter is a chance to make something up. Offer a list of allowed values where you can, and a tool or resource that returns the real field names where you can't. Write descriptions as you would for a bright new colleague who has never seen Solr. Mark tools that change data, so the application can ask first.
 
-What gets traced automatically:
+**3. Return data, not sentences.** Give the model `{numFound, documents, facets}`, and it can quote ids and counts exactly. Give it "I found 42 shows, the most popular is…", and it has to paraphrase your paraphrase. Structured answers are also shorter, which saves money on every call.
 
-- Every MCP tool invocation — one root span per call, with attributes for the tool name and arguments.
-- Every outgoing SolrJ HTTP call — one child span per Solr request.
-- Every incoming HTTP request to the server itself.
-- (In HTTP mode) the OAuth2 token validation cycle.
+**4. Put workflows in prompts, not in one big tool.** If a tool would call three others in a fixed order, write a prompt instead. The user can then see each step and stop it.
 
-What this lets you debug:
+**5. Make failure useful.** "Unknown field `platform`. Did you mean `platforms`?" lets the model fix its own mistake. A stack trace doesn't.
 
-- **"Why is the LLM's search slow?"** — Open the trace, see the SolrJ child span, find which Solr collection was slow, correlate with Solr's own metrics from §4.14.
-- **"Did the LLM call the tool I think it called?"** — Filter traces by tool name; the arguments are span attributes.
-- **"Are we paying for too many tool calls?"** — Mimir metrics give you tool invocation rate per minute.
+> **Production tip: test with real questions.** Collect 20 things your users would ask, and check which tools get called with which arguments. When the model goes wrong, change the description first. It is usually the cause.
 
-Standard config (`application-http.properties`):
+## Exercises
 
-```properties
-# spring-boot-starter-opentelemetry auto-configures OTLP export (HTTP, port 4318)
-management.opentelemetry.tracing.export.otlp.endpoint=http://localhost:4318/v1/traces
-management.opentelemetry.logging.export.otlp.endpoint=http://localhost:4318/v1/logs
-# 100% sampling in dev; drop to 0.05–0.1 in production
-management.tracing.sampling.probability=1.0
-```
-
-In production, drop sampling to `0.05`–`0.1` (5–10%) and point the endpoints at your real OTLP collector. Since the Spring Boot 4 / Spring AI 2.0 upgrade, traces, metrics, and OTLP log export all come from **`spring-boot-starter-opentelemetry`** — the Spring Boot 4 idiomatic OpenTelemetry starter, which replaced the older manual OTel BOM + `micrometer-tracing-bridge-otel` wiring — and the `@Observed` annotations on every service method are enabled by **`spring-boot-starter-aspectj`** (the Spring Boot 4 replacement for `spring-boot-starter-aop`), with auto-instrumentation for HTTP and SolrJ on top. You don't add tracing code yourself.
-
-## 6.9 Implementation: Spring AI MCP, Gradle, Jib, GraalVM, Testcontainers
-
-For the Java engineer reading this book, the *how it's built* matters as much as the *how it's used*. Six implementation choices anchor the project; each one is worth understanding because each one would have been wrong if chosen carelessly.
-
-```{mermaid}
-%%| label: fig-06-packaging
-%%| fig-cap: "One Gradle build (§6.9.2), three deployment artifacts: a Spring Boot JAR for the local STDIO loop, a Jib-built JVM image (§6.9.3) for shared HTTP deployments, and an opt-in GraalVM native image (§6.9.4) for sub-second startup."
-flowchart LR
-    G[Gradle build] --> JAR[Spring Boot JAR]
-    G --> IMG[Jib JVM image<br/>multi-arch]
-    G --> NAT[GraalVM native image<br/>opt-in: -Pnative]
-    JAR -->|java -jar, STDIO| DESK[Claude Desktop / dev loop]
-    IMG -->|HTTP, OAuth2| K8S[container / Kubernetes]
-    NAT -->|sub-second startup| EDGE[per-session STDIO / scale-to-zero]
-```
-
-### 6.9.1 [Spring AI MCP](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html) for the protocol
-
-Spring AI MCP is the protocol implementation; the server tracks **Spring Boot 4.1** and **Spring AI 2.0** — both GA on Maven Central ([Spring AI 2.0 GA, June 2026](https://spring.io/blog/2026/06/12/spring-ai-2-0-0-GA-available-now)), built and tested on JDK 25. Each primitive is a Spring-bean method annotated with one of the four `@Mcp…` annotations from §6.3 — as of Spring AI 2.0 these live in `org.springframework.ai.mcp.annotation` (folded into Spring AI core; pre-2.0 milestones used the `org.springaicommunity.mcp.annotation` community package):
-
-- `@McpTool` + `@McpToolParam` for tools (schema generated from method signature).
-- `@McpResource(uri = "…")` for resources (URI templates, path-variable binding).
-- `@McpPrompt(name = "…")` + `@McpArg` for prompts.
-- `@McpComplete(prompt = "…" \| uri = "…")` for completions.
-
-Spring AI handles the JSON-RPC envelope, generates the JSON schemas from parameter annotations, validates incoming arguments against them, serialises responses, and bridges to the chosen transport (STDIO over stdin/stdout, HTTP via Servlet or WebFlux). You write Java; the framework handles MCP. The same source tree compiles to both transports; the runtime profile picks which one starts up. The [Spring AI MCP server reference](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-annotations-server.html) is the authoritative API doc.
-
-### 6.9.2 [Gradle](https://gradle.org/) with the Kotlin DSL
-
-The project's build is a single `build.gradle.kts`. Three things make it tractable:
-
-- **Version catalog** (`gradle/libs.versions.toml`). Single source of truth for Spring Boot, Spring AI, SolrJ, Jib, GraalVM, Testcontainers versions. Renovate / Dependabot PRs touch exactly one file.
-- **Profile property `-Pnative`** flips between JVM and native builds. Without it, the build produces a JVM jar and Jib publishes a JVM image. With it, the GraalVM Native Build Tools plugin is applied and Buildpacks switches to the Paketo native-image buildpack. One property, both worlds.
-- **Profile property `-Pprofile=stdio|http`** picks which transport the native image bakes in. The native image's reflection metadata is profile-specific, so the build emits two binaries.
-
-### 6.9.3 [Jib](https://github.com/GoogleContainerTools/jib) for clean JVM images
-
-[Jib](https://github.com/GoogleContainerTools/jib) builds the JVM Docker images. The choice is *not* incidental: the standard [Spring Boot Buildpacks](https://docs.spring.io/spring-boot/reference/packaging/container-images/cloud-native-buildpacks.html) (Paketo) emit build banners to stdout during image creation, and those banners survive into the first container start. For a process whose stdout *is* the wire protocol (STDIO mode), one such banner breaks the JSON-RPC handshake the first time the client launches it. Jib produces silent, reproducible, layer-cached images with no first-run pollution, plus multi-arch (amd64 + arm64) as a side effect. Buildpacks are still used for the *native* image (§6.9.4) because the Paketo native-image buildpack is the supported path and native binaries don't have the same first-run-stdout problem.
-
-### 6.9.4 [GraalVM](https://www.graalvm.org/) native image for sub-second startup
-
-The server compiles to a [GraalVM](https://www.graalvm.org/) [native image](https://www.graalvm.org/latest/reference-manual/native-image/) via the [GraalVM Native Build Tools](https://graalvm.github.io/native-build-tools/latest/) Gradle plugin. The motivation is concrete: in STDIO mode the server is launched per session by the MCP client, so JVM startup *is* user-perceived latency. Native compilation cuts cold start from JVM-typical seconds to sub-second — the usual order-of-magnitude improvement for Spring Boot native images; measure on your own hardware.
-
-Two binaries are produced — one per transport:
-
-```bash
-./gradlew nativeCompile -Pnative -Pprofile=stdio
-./gradlew nativeCompile -Pnative -Pprofile=http
-```
-
-For container images, the JVM image is built by Jib (`./gradlew jibDockerBuild`); `bootBuildImage` is used *only* for the two Paketo native-image variants:
-
-```bash
-./gradlew bootBuildImage -Pnative -Pprofile=stdio
-./gradlew bootBuildImage -Pnative -Pprofile=http
-```
-
-Two practical wrinkles to know:
-
-- **Reflection metadata.** Spring AI's JSON-RPC layer reflects on `@McpTool`/`@McpResource` methods and their response records. The project registers the hints programmatically in `SolrNativeHints.java` (a Spring `RuntimeHintsRegistrar`), supplementing what Spring AOT generates. Without those hints, the server starts but tools fail at call time.
-- **The `dockerIntegrationTest` task runs the native image under Testcontainers.** This is how the project catches reflection-metadata regressions: a Spring AI MCP *client* drives the containerized server through the full STDIO tool-call workflow, and the test fails if a new tool's types weren't declared.
-
-### 6.9.5 [Testcontainers](https://testcontainers.com/) for real-Solr integration tests
-
-[Testcontainers](https://testcontainers.com/) runs the integration tests against a real Solr (§2.7), with the version pinned via system property so the server is validated against Solr 9.x and 10.x in the same test suite:
-
-```bash
-./gradlew test -Dsolr.test.image=solr:10-slim
-./gradlew dockerIntegrationTest                            # JVM image vs Solr
-./gradlew dockerIntegrationTest -Pnative -Pprofile=stdio   # native STDIO image vs Solr
-./gradlew dockerIntegrationTest -Pnative -Pprofile=http    # native HTTP image vs Solr
-```
-
-That tested-version matrix is the only credible way to know whether the MCP server actually works against the Solr you run in production — and the only way to catch native-image breakage before it ships, since reflection regressions only surface at runtime.
-
-### 6.9.6 [CycloneDX](https://cyclonedx.org/) SBOM for supply-chain transparency
-
-An MCP server sits in a privileged spot: it holds Solr credentials, runs queries on the LLM's behalf, and (in HTTP mode) is network-exposed. Anyone deploying it has a right to ask *exactly what's inside the artifact*, so they can scan it against CVE feeds. That's what a **Software Bill of Materials (SBOM)** is for.
-
-The mechanism is one line of build script. Applying the [CycloneDX](https://cyclonedx.org/) Gradle plugin (`org.cyclonedx.bom`) alongside Spring Boot gets you a CycloneDX JSON document from `./gradlew cyclonedxBom`, and Spring Boot's own integration does the rest: `bootJar` gains a dependency on the SBOM task and embeds the result at `META-INF/sbom/application.cdx.json` *inside* the jar. That matters more than the file itself — the SBOM travels with the artifact into every image flavour (§6.9.3–6.9.4) rather than being a side file someone has to remember to ship. Setting `management.endpoint.sbom.enabled=true` additionally exposes it at `GET /actuator/sbom/application`, so a deployed fleet can hand a scanner its own manifest. Either way, consumers scan it directly with `trivy sbom application.cdx.json` or `grype sbom:application.cdx.json`.
-
-The generalisable point for your own Solr-adjacent services: generating an SBOM is nearly free and answers "what's in here?"; *signing* it ([cosign](https://github.com/sigstore/cosign)) and attesting provenance ([SLSA](https://slsa.dev/)) is the separate, larger piece of work that answers "and prove it wasn't tampered with." Build them in that order.
-
-## 6.10 Designing primitives for an LLM to use well
-
-The Solr MCP Server's 11 tools, 6 prompts, 2 resources, and 5 completions are a starting set, not a ceiling. If you're building your own primitives (which you should: this is the gap chapter for the MCP book in the series), the design rules vary by primitive type. The first three rules below apply to *tools* — they're the highest-stakes surface because the LLM picks them autonomously. The fourth and fifth cover prompts and completions.
-
-**1. One verb per tool, predictable shape.** `search` is one verb. `search-and-then-summarise` is two and an LLM will get the second one wrong. Decompose. Let the host LLM compose by calling several tools in sequence — or, better, capture that composition as a *prompt* (rule 4) so the user can trigger it directly.
-
-**2. Constrain the input space.** Every free-text parameter is a chance for the model to hallucinate an invalid value. Where possible, enumerate. Instead of `query_parser: string`, take `query_parser: "edismax" | "lucene" | "dismax"`. Instead of `field: string`, expose a resource the client can preload, or a completion the client's typeahead can use (rule 5). The tool descriptions and parameter descriptions are part of the prompt to the LLM — write them as if you were writing to a thoughtful junior engineer who has never used Solr. And declare behaviour hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so the client can show appropriate confirmation UI.
-
-**3. Return structured data the LLM can quote, not narrative.** A `search` tool that returns `{numFound, documents:[...], facets:{...}}` lets the LLM cite document IDs verbatim. A tool that returns `"I found 42 sci-fi shows, the most popular is..."` forces the LLM to paraphrase your paraphrase. The structured response is shorter, more accurate, and cheaper in tokens.
-
-**4. Lift orchestration into prompts, not into a "mega-tool".** When you find yourself wanting a tool whose body composes three other tools in a specific order — say, "list collections, pick one, fetch its schema, propose fields" — that's a *prompt*, not a tool. A prompt has the LLM compose the steps and the *user* trigger the workflow. A tool has the LLM hide the steps from the user and pick them silently. The prompt is always the better default: the user sees what's happening and can intervene.
-
-**5. Add completions only when a human user types.** Completions are for typeahead UIs, not for LLMs. If only the LLM consumes a value space, `list-…` tools cover it (the model can fetch once and remember). Add a completion when there is a *prompt argument* or a *resource-URI variable* a human user will actually type into — and remember to guard on the argument name, sort the response, and cap it at ~100 entries.
-
-What you'd build next, on top of the primitives the server already exposes:
-
-- `recommend-similar-shows(id, k)` — uses §3.6 vector search under the hood. The LLM doesn't need to know about embeddings; it asks for "more like *Severance*" and gets `["BM-001", "MH-001", "WW-001"]`.
-- `find-related-genres(seed_query)` — wraps the §5.5 `relatedness()` aggregation. "What genres co-occur with `creator:'The Duffer Brothers'`?" returns a ranked list.
-- `personalised-search(user_id, query)` — runs the §5.4 LTR rerank with a per-user feature vector. Same `search` surface, but with personalisation baked in.
-- `pin-result(query, doc_id)` — wraps §5.6 query elevation. Useful when an editor uses the AI assistant to curate the search experience.
-
-Each of these is one more `@McpTool`-annotated method on a Spring `@Service`. The hard work — the schema, the analyser chain, the relevance loop — is already in the book's prior chapters. The MCP server is the thin layer that makes it all callable from a chat box.
-
-> **Production tip — log every tool call with the user query that triggered it.** When something goes wrong in production, you want to be able to answer "what did the user ask, what tool was called, what arguments were passed, what came back, and how long did it take?" The OpenTelemetry instrumentation in §6.8 covers most of this for free; the part you must add yourself is the *user prompt that led to the tool call*, which lives in the host LLM's conversation history and is not visible to the server unless the client forwards it. Some MCP clients support a `_meta` field on tool calls for exactly this purpose — use it.
+1. **Find the wrong turn.** Ask your assistant for shows on "Prime" and watch the calls. Does it recover? Which description would you change to help it get there sooner?
+2. **Sort them.** For each of these, choose a tool, a resource or a prompt: the list of genres; adding a show to a watch list; "plan my weekend viewing".
+3. **Attack it.** Write three searches that a read-only user should not be able to run. Which of the checks in §6.7.3 stops each one?
 
 ## 6.11 Chapter summary
 
-- **[MCP](https://modelcontextprotocol.io) is the standard interface** between LLM clients (Claude, Copilot, Cursor, JetBrains AI) and external systems. It defines four primitives: typed *tools*, URI-addressable *resources*, parameterised *prompts*, and typeahead *completions*, all over JSON-RPC.
-- **Solr is a natural fit for MCP** because Solr operations (search, index, facet, list collections, get schema, modify schema) map cleanly to MCP tools and resources, and Solr is the thing that lets LLMs stop guessing and start retrieving.
-- The **[Apache Solr MCP Server](https://github.com/apache/solr-mcp)** is a Spring Boot application built on **[Spring AI MCP](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html)** and **SolrJ**. Today it exposes 11 tools (search, indexing in JSON/CSV/XML, schema introspection and modification, collection management, health, stats), 2 resources (`solr://collections`, `solr://{collection}/schema`), 6 prompts (`explore-collections`, `setup-collection`, `view-schema`, `design-schema`, `index-data`, `search-collection`), and 5 `@McpComplete` typeaheads — one on the schema resource template and one each on the `collection` argument of the four collection-scoped prompts.
-- **The four `@Mcp…` annotations** — `@McpTool`, `@McpResource`, `@McpPrompt`, `@McpComplete` — are how Spring AI MCP makes you implement the four primitives. Tools are for the LLM to invoke; resources are for cheap grounding context; prompts let users trigger workflows as slash-commands; completions power typeahead pickers.
-- **STDIO mode needs no auth by design** — the client launches the server as a subprocess, so the OS process model is the trust boundary. The only STDIO-specific hazard is stdout hygiene (logs must go to stderr, banners must not exist), which is why images are built with [Jib](https://github.com/GoogleContainerTools/jib) rather than Buildpacks.
-- **HTTP mode is a network-exposed service** and needs the full web-security stack: OAuth2 with JWT validation (any OIDC provider — Auth0, Keycloak, Okta), input validation (local-param injection, field-name allowlisting, pagination bounds), and CORS locked to localhost by default. Authentication confirms *who*; validation confirms *what* — you need both.
-- **Observability** uses [OpenTelemetry](https://opentelemetry.io/) → LGTM (Grafana, Tempo, Loki, Mimir). Every tool invocation and every SolrJ call is traced; instrumentation is free via Spring Boot auto-config and `@Observed` annotations. STDIO mode cannot have observability because stdout is the wire.
-- **The server ships in two image flavours.** A JVM image built with [Jib](https://github.com/GoogleContainerTools/jib) for production deployments, and a [GraalVM](https://www.graalvm.org/) native-image variant (per transport) for sub-second cold start — critical for STDIO, where the server is launched per session.
-- **[Testcontainers](https://testcontainers.com/) plus a [Gradle](https://gradle.org/) version matrix** is how the project knows it works against the Solr versions you run, in both JVM and native flavours.
-- **When designing your own primitives**, prefer one verb per tool, constrain inputs with enums/resources/completions, return structured data the LLM can quote, lift multi-step orchestration into prompts, and add completions only where a human user will type. Always exercise new primitives in [MCP Inspector](https://github.com/modelcontextprotocol/inspector) against HTTP mode before pointing a real LLM client at them.
-- The shows collection from this book becomes a first-class thing an LLM can reason over — without your users ever seeing a Solr URL.
-
----
+- MCP lets an assistant use Solr, so its answers rest on real documents and real counts.
+- The model calls tools, the application reads resources, and the user picks prompts.
+- Use STDIO for yourself and HTTP with OAuth2 for a team.
+- A signed-in caller can still send a harmful request. Check the input, and limit the server's rights in Solr.
+- Tool descriptions are instructions to the model. Write them with care, and test them with real questions.
