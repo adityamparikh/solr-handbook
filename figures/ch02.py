@@ -11,7 +11,7 @@ def _(f):
     f.rect(170, 20, 610, 330, WHITE, INK, 12, 2)
     f.head(188, 44, "Collection: shows")
     f.note(336, 44, "the only name your code uses")
-    for k, ids in enumerate((["ST-001", "BB-001", "TC-001"], ["SG-001", "OZ-001", "MH-001"])):
+    for k, ids in enumerate((["ST-001", "SG-001", "BM-001"], ["BB-001", "TC-001", "OZ-001"])):
         y = 66 + k * 142
         f.rect(186, y, 578, 130, PAPER, LINE, 10, 2)
         f.head(200, y + 22, f"Shard {k + 1}")
@@ -55,7 +55,7 @@ def _(f):
     f.arrow(694, 110, 694, 150)
     f.card(592, 154, 190, 76, "Memory buffer", ["not searchable yet"], STORE, align="middle")
     f.card(330, 154, 190, 76, "Transaction log", ["survives a crash"], None, align="middle")
-    f.arrow(610, 110, 500, 150, MUTED, dash="5 5")
+    f.arrow(480, 110, 440, 150, MUTED, dash="5 5")
     f.arrow(640, 234, 560, 286, INK, 2.5)
     f.arrow(734, 234, 734, 286, INK, 2.5)
     f.card(330, 290, 270, 88, "Soft commit: visible", ["a new searcher opens", "queries now see the show"], INK, align="middle")
@@ -65,14 +65,17 @@ def _(f):
         f.note(24, 204 + i * 22, s)
 
 
-@fig("field-properties", 340, "One title field can feed three structures: indexed makes it searchable, stored makes it returnable, and docValues makes it sortable and facetable.")
+@fig("field-properties", 340, "Three switches on a field. indexed builds terms and postings so the field can be searched. stored keeps the text so it can be returned. docValues builds a column so the field can be sorted and faceted.")
 def _(f):
-    f.card(20, 130, 150, 70, "title", ["Stranger Things"], INK, align="middle")
-    rows = [("indexed=true", DICT, "Terms and postings", "So you can search it"), ("stored=true", STORE, "Stored fields", "So you can return it"), ("docValues=true", DOCV, "Doc values", "So you can sort and facet")]
-    for i, (p, c, s, why) in enumerate(rows):
+    f.card(20, 78, 170, 66, "title", ["text_en"], INK, align="middle", font="mono")
+    f.card(20, 244, 170, 66, "title_str", ["string, a copy"], INK, align="middle")
+    f.arrow(105, 148, 105, 240, MUTED, 2, dash="6 5")
+    f.note(117, 194, "copyField")
+    rows = [("indexed", DICT, "Terms and postings", "So you can search the words", 111), ("stored", STORE, "Stored fields", "So you can show it", 111), ("docValues", DOCV, "Doc values", "So you can sort and count", 277)]
+    for i, (p, c, s, why, y0) in enumerate(rows):
         y = 58 + i * 106
-        f.arrow(174, 165, 226, y, c, 2.5)
-        f.box(232, y - 20, 160, 40, p, c, 16, solid=True)
+        f.arrow(194, y0, 256, y, c, 2.5)
+        f.box(262, y - 20, 130, 40, p, c, 16, solid=True)
         f.arrow(396, y, 434, y, c, 2.5)
         f.rect(440, y - 40, 340, 80, WHITE, c, 8, 2)
         f.head(456, y - 20, s, c)
@@ -107,17 +110,17 @@ def _(f):
                         f.cross(xs[j] + 40, y, s=.8)
                     continue
                 new = prev is not None and prev[j] != t
-                f.box(xs[j], y - 15, 110 if j else 80, 30, t, DICT if new or i == 5 else None, 15, bold=new)
+                f.box(xs[j], y - 15, 110 if j else 80, 30, t, DICT if i == 5 else INK if new else None, 15, bold=new)
         prev = ts
         if i < 5:
             f.arrow(752, y + 16, 752, y + 48, MUTED)
-    f.note(240, 388, "Amber marks what a stage changed. The last row is what the index stores.", color=INK)
+    f.note(240, 388, "Dark outlines mark what a stage changed. The amber row is what the index stores.", color=INK)
 
 
 @fig("copy-field", 300, "One incoming title is copied into three fields: a stemmed field for search, a string field for sorting, and a catch-all field.")
 def _(f):
     f.card(20, 115, 170, 70, "You send", ["Stranger Things"], INK, align="middle")
-    rows = [("title", "text_en", ["stranger", "thing"], "search by word", DICT), ("title_str", "string", ["Stranger Things"], "sort, facet, exact filter", DOCV), ("text_all", "text_en", ["stranger", "thing", "duffer", "..."], "search everything at once", DICT)]
+    rows = [("title", "text_en", ["stranger", "thing"], "search by word", DICT), ("title_str", "string", ["Stranger Things"], "sort, facet, exact filter", DOCV), ("text_all", "text_en", ["stranger", "thing", "..."], "search everything at once", DICT)]
     for i, (n, ty, ts, why, c) in enumerate(rows):
         y = 56 + i * 94
         f.arrow(194, 150, 250, y, MUTED if i else INK, 2.5, dash=None if i == 0 else "6 5")
@@ -154,19 +157,6 @@ def _(f):
     f.note(426, 260, "and the next query uses it.", color=INK)
 
 
-@fig("partial-update-dispatch", 420, "How Solr picks an update path: no modifiers means full replacement, eligible docValues-only fields mean in-place, and anything else falls back to an atomic reindex.")
-def _(f):
-    f.ladder([(["No modifiers such as set or inc?"], ["Full replacement", "reindexes the whole document"]),
-              (["Is every touched field numeric, docValues only,", "single-valued, not indexed, not stored?"], ["In-place update", "rewrites one doc-values column"])],
-             ("Atomic update", "fetch the old document, merge your change, reindex the whole thing"))
-    f.head(30, 286, "The trap", BAD)
-    for i, s in enumerate(["Falling through to atomic is silent. The response looks the same, but a counter bump now",
-                           "re-analyzes every field. Send update.partial.requireInPlace=true and Solr rejects the",
-                           "update instead of quietly taking the slow path."]):
-        f.note(30, 312 + i * 24, s, color=INK)
-    f.note(30, 396, "A version check (section 2.8.3) can be added to any of the three.")
-
-
 @fig("update-cost", 350, "What you send and what Solr rewrites for the three update types. Atomic saves sending, but only in-place saves rewriting.")
 def _(f):
     f.head(250, 30, "You send")
@@ -182,7 +172,7 @@ def _(f):
                 f.rect(x0 + (c % 5) * 42, y - 24 + (c // 5) * 26, 36, 21, col if on else WHITE, col if on else LINE, 4)
         f.note(110, y, t)
     f.line(20, 296, 780, 296)
-    f.note(20, 322, "Each square is one field. Atomic updates save you typing, not Solr work. In-place touches a single green doc value.", 14, color=INK)
+    f.note(20, 322, "Each square is one field. Atomic updates save you typing, not Solr work. In-place rewrites one column.", 14, color=INK)
 
 
 @fig("atomic-update-sequence", 460, "An atomic update on the shard leader: look up the current document, merge the change, re-analyze every field, write the whole document, then forward it to replicas.")
@@ -225,7 +215,7 @@ def _(f):
 
 @fig("blue-green-reindex", 400, "Blue-green reindex in three steps: the alias serves v1, v2 is built alongside, then the alias is moved to v2 in one step while v1 is kept for rollback.")
 def _(f):
-    ts = [("1  Stable", 1, 0, 0), ("2  Build beside it", 1, 1, 0), ("3  Swap the alias", 1, 1, 1)]
+    ts = [("1  Stable", 1, 0, 0), ("2  Build beside it", 1, 1, 0), ("3  Move the alias", 1, 1, 1)]
     for i, (t, a, b, sw) in enumerate(ts):
         x = 20 + i * 260
         f.rect(x, 20, 240, 300, WHITE, LINE, 10, 2)
@@ -239,18 +229,18 @@ def _(f):
         tx = x + (176 if sw else 64)
         f.arrow(x + 120, 166, tx, 222, INK, 3)
     f.note(34, 292, "All traffic on v1", color=INK)
-    f.note(294, 292, "Fill v2, check it", color=INK)
-    f.note(554, 292, "Keep v1 for rollback", color=INK)
+    f.note(294, 292, "Pause writes, fill, check", color=INK)
+    f.note(554, 292, "Resume writes, keep v1", color=INK)
     f.note(20, 350, "The app only ever says \"shows\". Step 3 is one CREATEALIAS call, so no request sees a half-built index,", color=INK)
     f.note(20, 374, "and pointing the alias back at shows_v1 undoes it.", color=INK)
 
 
 @fig("reindex-decision-tree", 480, "Decision ladder for schema changes: query-time changes need a reload, unused new fields need nothing, and otherwise reindex from the system of record if you can.")
 def _(f):
-    f.ladder([("Does it only affect queries?", ["Reload, no reindex", "synonyms, handlers, parsers"]),
+    f.ladder([("Does it only affect queries?", ["Reload, no reindex", "synonyms, handlers, caches"]),
               ("Is it a new field nothing copies into?", ["No reindex needed", "old documents just lack it"]),
-              ("Can you re-read the original source?", ["Reindex from the source", "then swap the alias"]),
-              ("Is every field stored or in doc values?", ["REINDEXCOLLECTION", "or a cursorMark copy, then swap"])],
+              ("Can you re-read the original source?", ["Reindex from the source", "check, then move the alias"]),
+              ("Is every field stored or in doc values?", ["Copy the collection", "check, then move the alias"])],
              ("Stop: Solr can't rebuild this", "recover the original data first, because copying from the index would lose fields"), step=100, y0=46)
 
 

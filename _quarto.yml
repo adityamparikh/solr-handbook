@@ -3,20 +3,18 @@ project:
   output-dir: _book
 
 book:
-  title: "Apache Solr: A Practical Engineering Handbook"
-  subtitle: "From Inverted Index to MCP — A Working Engineer's Companion"
+  title: "The Apache Solr Handbook"
+  subtitle: "A Practical, Illustrated Guide for Engineers Building Search"
   author: "Aditya Parikh"
-  date: today
+  date: "2026-12-26"
   date-format: "MMMM YYYY"
   publisher: "Self-published"
   # cover-image: cover.png  # drop a cover.png next to _quarto.yml and uncomment to enable
   # favicon: favicon.png
   description: |
-    A practical, code-first handbook for working Java/Kotlin engineers building
-    on Apache Solr 10 — covering Lucene internals, schema design, search and
-    relevance engineering, SolrCloud operations, the Model Context Protocol
-    (MCP) integration, and an honest comparison with Elasticsearch and
-    OpenSearch.
+    An illustrated, code-first guide to building search with Apache Solr 10:
+    how the index works, schema design, queries, vector search, relevance,
+    SolrCloud, and letting an AI assistant search your data.
   search: true
   site-url: https://adityamparikh.github.io/solr-handbook/
   repo-url: https://github.com/adityamparikh/solr-handbook
@@ -53,9 +51,11 @@ crossref:
   chapters: true            # number figures/tables as 6.1, 6.2, … (chapter.N)
   labels: arabic
 
-# Don't auto-number section headings — the book uses manual 6.1, 6.2 numbering
-# in headings that cross-references in prose ("see §6.3") already depend on.
-number-sections: false
+# Number chapters only. Section headings carry their own numbers (6.1, 6.2), which
+# references in the text such as "see §6.3" depend on. Chapter numbers also give
+# figures and tables their prefix (Figure 6.1).
+number-sections: true
+number-depth: 1
 
 # Manuscript-wide bibliography (optional — add solr-handbook.bib next to _quarto.yml).
 # bibliography: solr-handbook.bib
@@ -80,8 +80,7 @@ format:
     highlight-style: a11y
     smooth-scroll: true
     link-external-newwindow: true
-    mermaid:
-      theme: default
+    lightbox: true          # tap a figure to enlarge it, for phones
 
   # ------------------------------------------------------------------
   # Print-ready PDF (xelatex) — Letter, justified, classic book look
@@ -119,11 +118,6 @@ format:
     lof: false
     lot: false
     pdf-engine: xelatex
-    # Render Mermaid to PDF (vector — scales without aliasing in the printed page)
-    # at a 1000-pixel base width; LaTeX's out-width: 100% then fits it to the column.
-    mermaid:
-      theme: default
-    mermaid-format: pdf
     include-in-header:
       text: |
         % Load TeX Gyre by file name through fontspec. The tgpagella / tgheros /
@@ -136,6 +130,9 @@ format:
         \setmonofont{DejaVuSansMono}[Extension=.ttf, UprightFont=*, BoldFont=*-Bold, ItalicFont=*-Oblique, BoldItalicFont=*-BoldOblique, Scale=0.8]
         \renewcommand{\familydefault}{\rmdefault}
         \usepackage{microtype}      % subtle typography improvements
+        % Number chapters only: section headings already contain their numbers.
+        \AtBeginDocument{\setcounter{secnumdepth}{0}}
+        \raggedbottom               % leave space at the page end, not between paragraphs
         \usepackage{fvextra}        % better verbatim/code blocks
         \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
         \usepackage{xurl}           % allow URL line-breaks anywhere

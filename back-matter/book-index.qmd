@@ -1,283 +1,172 @@
-# Index
+# Index {.unnumbered}
 
-The index is alphabetical by topic; bold entries point to the section where a concept is *defined*, regular entries to where it is *used*. Section numbers are stable across editions; page numbers (in PDF) shift with edits.
+Bold marks the main place where a topic is explained.
 
-### A
+### A {.unlisted}
 
-- `add` modifier (atomic update), **§2.8.1**
-- `add-distinct` modifier (atomic update), **§2.8.1**
-- AffinityPlacementFactory, §4.11
-- aggregator node (distributed query), §4.9
-- aliases, collection — see *collection alias*
-- alias swap, blue/green, **§2.9.3**
-- analyzer chain, **§2.4**; index vs. query, §2.4; reindex implications, §2.9.1
-- ANN search — see *vector search*, *HNSW*
-- Apache Solr Operator, **§4.12**
-- atomic updates, **§2.8.1**; modifiers (`set`, `add`, `inc`, …), §2.8.1; vs. in-place, §2.8.2
-- autocomplete, **§3.11**; EdgeNGram, §3.11.2; SuggestComponent, §3.11.1
-- autoscaling framework (removed), **§4.11**
+- aliases, §2.9.3; time routed, §7.3
+- analyzers, **§2.4**; testing, §2.4
+- AND, OR, NOT, **§1.4.2**
+- atomic updates, **§2.8.1**
+- autocomplete, **§3.11**
 
-### B
+### B {.unlisted}
 
-- backup and restore, *not covered — see References for Apache docs*
-- batch indexing, **§2.6**
-- BM25 similarity, **§3.5**; default since Solr 6, §3.5; intuition, §1.5; parameters (`k1`, `b`), §3.5
-- block-join queries, mentioned in §2.8.4
+- blockUnknown, §4.13
 - blue/green reindex, **§2.9.3**
-- boost, eDisMax parameter, **§3.2**; multiplicative vs. additive (`bq` vs. `boost`), §3.2; signals, §5.3
-- boost capping, §5.3
-- boost query (`bq`), §3.2
+- BM25, **§1.5**; settings, §3.5
+- boost, §3.2; from clicks, §5.3; from fields, §3.5
 
-### C
+### C {.unlisted}
 
-- cache thrash from over-committing, §2.10
-- caches (`filterCache`, `queryResultCache`, `documentCache`), **§3.1**; autowarming, §3.1; monitoring, §4.14
-- `cache=false` local param, **§3.1**
-- cardinality and faceting, §3.3
-- circuit breakers, §4.14
-- citation policy, *Preface — Conventions*
-- Claude Desktop (MCP client), **§6.5**, §6.6
-- Claude Code (MCP client), §6.6
-- CloudSolrClient, **§2.6**; URL-list constructor, §2.6
-- code repository for examples, *Copyright and edition*
-- Collapse query parser, **§3.9**; routing requirement, §3.9; vs. group=true, §3.9
-- collection, **§2.1**; vs. core, vs. replica, §2.1
-- collection alias, **§2.9.3**
-- Collections API in SolrJ, **§4.7**
-- commit (hard vs. soft), **§2.10**
-- compositeId routing, **§4.5**; prefix routing (`!`), §4.5, §3.9
-- ConcurrentUpdateJettySolrClient, §2.6; Solr 9 → 10 rename, §2.6
-- configset, **§4.8**
-- copyField, **§2.5**; destinations must be `stored=false` and `useDocValuesAsStored=false`, §2.8.1
-- core (Solr), §2.1
-- cosine similarity, **§3.6** (illustrative example)
-- cuVS GPU codec, §3.6, §7.6 (experimental)
-- cursorMark, **§2.9.4**; vs. `start`/`rows` deep paging, §3.1
+- caches, **§3.1**
+- clicks, see *signals*
+- collapse and expand, **§3.9**
+- collections, **§2.1**; managing from Java, §4.7
+- commits, **§2.10**
+- configsets, §2.1, **§4.8**
+- copyField, **§2.5**; and atomic updates, §2.8.1
+- core, §2.1
+- cosine similarity, §3.6
+- cursorMark, §2.9.4, **§3.1**
 
-### D
+### D {.unlisted}
 
-- debugging queries (`debug=true`, `[explain]`), **§3.10**
-- deep paging, §3.1 — see also *cursorMark*
-- deletes (soft, live-docs bitset), §1.3
-- DenseVectorField, **§3.6**; quantized variants, §3.6; `cagra_hnsw` (GPU), §3.6
-- `{!vectorSimilarity}` parser, §3.6
-- diagram conventions, *Preface — Diagrams*
-- DisMax, §3.2
-- distributed query flow, **§4.9**
-- doc values, **§1.3**; required for sort/facet, §2.3; required for in-place updates, §2.8.2
-- Docker image (Docker Official Image `solr`), §2.7
-- document routing, **§4.5**
-- dynamicField, **§2.5**
+- debugging a query, **§3.10**; slow queries, §3.13
+- deep paging, **§3.1**, §3.13
+- deletes, §1.3
+- doc values, **§1.3**; when to turn on, §2.3
+- document, what one should be, **§2.2**
+- dynamicField, §2.5
 
-### E
+### E {.unlisted}
 
-- eDisMax, **§3.2**; key parameters (`qf`, `pf`, `mm`, `tie`, `bq`, `boost`), §3.2
-- EdgeNGramFilterFactory, **§3.11.2**
-- elevate.xml, §5.6
-- Elasticsearch comparison, **Chapter 7**; licensing history, §7.1, §7.2
-- embedded Solr (not supported), §2.7
-- exact match, **§3.12**; `string` field, §1.4.1
-- expand component, §3.9
+- eDisMax, **§3.2**
+- Elasticsearch, **Chapter 7**; for logs, §1.6
+- elevation, **§5.6**
+- embeddings, **§3.6**; who should make them, §3.6
+- escaping user input, **§3.2**, §3.12
+- exact match, §3.12
 - expensive queries, **§3.13**
+- explain, **§3.10**
 
-### F
+### F {.unlisted}
 
-- faceting, **§3.3**; JSON Facet API, §3.3; `docValues=true` requirement, §3.3
-- feature logging (LTR), §5.4
-- feature store (LTR), §5.4
-- field properties (`indexed`, `stored`, `docValues`, …), **§2.3**
-- field types (`StrField`, `TextField`, point types), §2.3, §1.4.1
-- filter query (`fq`), **§3.1**; caching, §3.1; post-filters and `cost`, §3.1
-- five data structures in a Lucene segment, **§1.3**
-- function queries, **§3.5**; doc-values backed, §1.4.8
+- facets, **§3.3**
+- filter queries (fq), **§3.1**; with vectors, §3.6
+- function queries, §1.4.8, §3.5
+- fuzzy search, **§1.4.6**
 
-### G
+### H {.unlisted}
 
-- geospatial search, *not covered*
-- GPU vector search (cuVS), §3.6, §7.6 (experimental)
-- graphs, HNSW — see *HNSW*
-
-### H
-
-- hard commit, **§2.10**
-- head queries, §5.3
 - highlighting, **§3.8**
-- HNSW (Hierarchical Navigable Small World graph), **§3.6**; greedy beam search, §3.6; layers and `efSearch`, §3.6
-- HttpJdkSolrClient, §2.6
-- hybrid retrieval, **§3.6**; rerank vs. RRF, §3.6
+- HNSW, **§3.6**
+- hybrid search, **§3.6**
 
-### I
+### I {.unlisted}
 
-- IDF (Inverse Document Frequency), §1.5, §3.5
-- in-place updates, **§2.8.2**; `update.partial.requireInPlace=true`, §2.8.2; criteria, §2.8.2
-- index, inverted — see *inverted index*
-- index conventions for this book, *Preface*
-- index-time vs. query-time analyzer, §2.4, §2.9.2
-- index-time vs. query-time boosting, §5.3
-- inverted index, **§1.2**, **§1.3**
-- ISBN, *Copyright and edition*
+- in-place updates, **§2.8.2**
+- inverted index, **§1.2**
 
-### J
+### J {.unlisted}
 
-- Java 21 (server) and Java 17 (SolrJ), §2.6
-- JetBrains IDEs (MCP client), §6.6
-- Jetty 12, §4.1
-- Jib (Docker image builder), **§6.9**
-- JSON Facet API, **§3.3**
-- JSpecify, *mentioned in style discussion only*
-- judgment lists, **§5.1**
+- JSON Facet API, §3.3
 
-### K
+### K {.unlisted}
 
-- `k1` parameter (BM25), **§3.5**, §1.5 (inverse intuition)
-- KNN — see *vector search*
-- Kubernetes (Solr Operator), **§4.12**
+- Kubernetes, **§4.12**
 
-### L
+### L {.unlisted}
 
-- LatestVersionMergePolicyFactory, §2.11
-- leader election (SolrCloud), **§4.6**
-- leading wildcard, **§3.13**; execution, §1.4.5; reversed field, §1.4.5
-- learning to rank (LTR), **§5.4**; `LinearModel`, §5.4; `MultipleAdditiveTreesModel`, §5.4
-- length normalization (BM25 `b`), §1.5, §3.5
-- licensing comparison, **§7.2**
-- LinearModel, §5.4
-- live_nodes (ZooKeeper), §4.2
-- logging clicks, §5.2
-- Lucene 10.3, §4.1
-- Lucene file formats reference, §1.3, *References*
+- leader election, **§4.6**
+- leading wildcard, **§1.4.5**, §3.13
+- Learning to Rank, **§5.4**
+- licenses, §7.2
+- logs and metrics, where to keep them, **§1.6**, §7.3
 
-### M
+### M {.unlisted}
 
-- managed schema, **§2.2**
-- maxBooleanClauses, §1.4.4
-- MART (Multiple Additive Trees), §5.4
-- MCP — see *Model Context Protocol*
-- measurement (NDCG, MRR, MAP), **§5.1**
-- merging segments, **§2.11**
-- metrics (OpenTelemetry, Prometheus), §4.14
-- migration considerations (Solr ↔ ES/OS), §7.8
-- `minPrefixQueryTermLength`, **§3.13**
-- minimum-should-match (`mm`), §3.2
-- Model Context Protocol (MCP), **Chapter 6**; tool surface, **§6.3**; transport (STDIO vs HTTP), **§6.4**; quick start, **§6.5**; client integration, **§6.6**; ES and OpenSearch comparison, **§7.9**
-- multi-shard collections, §4.3, §3.9 (caveat with Collapse)
+- MCP, **Chapter 6**; security, §6.7; tool design, §6.10
+- merging, §1.3, §2.11
+- minExactCount, §3.13
+- mm (minimum should match), §3.2
+- monitoring, **§4.14**
 
-### N
+### N {.unlisted}
 
-- n-gram fields, §1.4.5
-- NDCG@k, **§5.1**; SolrJ implementation, §5.1
-- nested documents (block-join), §2.8.4
-- normalize casing on ingest, §1.4.1
-- NRT replica type, **§4.4**
+- n-grams, **§1.4.5**; edge, §3.11.2
+- NDCG, **§5.1**
+- nested documents, **§2.8.4**
 
-### O
+### O {.unlisted}
 
-- OAuth2 (for MCP HTTP mode), **§6.7**; Auth0, §6.7; Keycloak, §6.7
-- observability (LGTM stack for MCP), **§6.8**
-- OpenSearch, **Chapter 7**; Foundation (Linux Foundation), §7.1; MCP server, §7.9
-- OpenTelemetry metrics, §4.14; in MCP server, §6.8
-- optimistic concurrency (`_version_`), **§2.8.3**
-- optimize (forced merge), §2.11
-- overseer, §4.1; overseer-less mode (SOLR-17877), §4.1
+- OAuth2, §6.7.2
+- OpenSearch, **Chapter 7**
+- optimistic concurrency, **§2.8.3**
 
-### P
+### P {.unlisted}
 
-- partial match, **§3.12**; prefixes, §3.11.2; substrings, §1.4.5
-- partial updates — see *atomic updates*, *in-place updates*
-- placement plugins, **§4.11**; `SimplePlacementFactory` is the default, §4.11
-- post-filter (`cost>=100`), **§3.1**; Collapse as a post-filter, §3.9
-- positions (in postings), §1.3, §1.4.3
-- Postgres FTS comparison, **§1.7**
-- postings, **§1.3**; intersection (AND), §1.4.2
-- prefix query, **§1.4.4**; max boolean clauses, §1.4.4
-- PULL replica type, **§4.4**
+- partial and exact match together, **§3.12**
+- partial updates, **§2.8**
+- permissions, §4.13
+- phrase search, **§1.4.3**
+- Postgres full-text search, **§1.7**
+- postings, **§1.2**, §1.3
+- prefix search, **§1.4.4**
 
-### Q
+### Q {.unlisted}
 
-- Quepid, **§5.1**
-- query anatomy (`q`, `fq`, `fl`, `sort`), **§3.1**
-- query elevation (editorial overrides), **§5.6**
-- query parsers, **§3.2**
-- query-time vs. index-time analyzer, §2.4
+- quantization, §3.6
 
-### R
+### R {.unlisted}
 
-- range query, **§1.4.7**
-- read-modify-write (optimistic concurrency), §2.8.3
-- Real-Time Get (RTG), §4.4 (NRT), §2.8.3
-- Reciprocal Rank Fusion (RRF), **§3.6**; client-side fallback, §3.6; native (SOLR-17319), §3.6
-- reindexing, **§2.9**; when required, §2.9.1; when not, §2.9.2; blue/green, §2.9.3; REINDEXCOLLECTION command, §2.9.3
-- relatedness() aggregation, **§5.5**
-- replica types (NRT, TLOG, PULL), **§4.4**
-- ReversedWildcardFilterFactory, §1.4.5
-- rolling commit policy, §2.10
-- routing — see *compositeId routing*
+- range queries, **§1.4.7**
+- Reciprocal Rank Fusion, **§3.6**
+- recovery, §4.6
+- reindexing, **§2.9**; with changes still arriving, §2.9.3
+- relatedness, **§5.5**
+- relevance, **Chapter 5**
+- replicas, §2.1, §4.3; types, **§4.4**; or shards, §4.10
+- rerank, by vector, §3.6; by model, §5.4
+- ReversedWildcardFilter, **§1.4.5**
+- routing, **§4.5**; and collapse, §3.9
 
-### S
+### S {.unlisted}
 
-- schema design, **§2.3**
-- security: Basic authentication, **§4.13**; JWT/OIDC (`jwt-auth` module), §4.13; in MCP server, §6.7
-- security advisories and CVEs, §4.13, *References*
-- `blockUnknown` (set it explicitly), **§4.13**, Appendix A
-- `shards.tolerant` / `partialResults`, §3.1
-- `security.json`, **§4.13**
-- seed dataset (the 30-show table), **§2.3**
-- segment, Lucene, **§1.3**, §2.11
-- semantic knowledge graph — see *`relatedness()` aggregation*
-- `set` modifier (atomic update), §2.8.1
-- `setNull` (clear field), §2.8.1
-- shards vs. replicas, **§4.3**
-- shards, scaling decision, §4.10
-- shows collection (the running example), **§2.3**
-- Solr MCP Server — see *Model Context Protocol*
-- Spring AI MCP, **§6.9**
-- STDIO transport (MCP), **§6.4**, §6.5
-- signals collection, **§5.2**
-- signals boosting, **§5.3**
-- similarity (per-field override), §3.5
-- SSL/TLS (`SOLR_SSL_*`), §4.13
-- soft commit, **§2.10**
-- SolrCloud, **Chapter 4**; default in Solr 10, §4.1
-- SolrJ (Maven coordinates, artifacts), §2.6
-- SolrContainer (Testcontainers), §2.7
+- schema, **§2.2**, §2.3
+- security, **§4.13**
+- seed catalog, **§2.3**
+- segments, **§1.3**
+- shards, §2.1, §4.3; how many, **§4.10**
+- signals, **§5.2**, §5.3
+- SolrJ, **§2.6**
 - spell checking, **§3.7**
-- standalone mode (`--user-managed`), §4.1
-- StrField case sensitivity, **§1.4.1**
-- Streaming Expressions, §5.2 (rollup, update, select)
-- SuggestComponent, **§3.11.1**
-- synonyms (query-time vs. index-time), §2.4, §2.9.2
+- stemming, **§1.2**, §2.4
+- stored fields, §1.3
+- streaming expressions, §5.2
+- suggester, **§3.11.1**
+- synonyms, §2.4, **§2.9.2**
 
-### T
+### T {.unlisted}
 
-- term dictionary, **§1.3**; FST term index, §1.3
-- term frequency (TF), §1.5, §3.5
+- term dictionary, **§1.2**, §1.3
 - Testcontainers, **§2.7**
-- `timeAllowed`, §3.1, §3.11.2; limits of, §3.13
-- TF saturation (`k1`), §1.5
-- text analyzer chain, **§2.4**
-- time-routed aliases, *not covered*
-- TLOG replica type, **§4.4**
-- tlog (transaction log), §2.10
-- tokenizer, §2.4
-- TooManyClauses (prefix query rewrite), §1.4.4
+- text to vector inside Solr, §3.6
+- timeAllowed, §3.1; limits of, §3.13
+- transactions and versions, §2.8.3
 
-### U
+### U {.unlisted}
 
-- uniqueKey, **§2.3**, §3.9 (Collapse)
-- update modifiers — see *atomic updates*
-- update.partial.requireInPlace, **§2.8.2**
+- upgrading from Solr 9, **Appendix A**
 
-### V
+### V {.unlisted}
 
-- vector field (DenseVectorField), **§3.6**
-- vector search (KNN), **§3.6**; quantization (scalar, binary), §3.6
-- version field (`_version_`), **§2.3**, §2.8.3; in-place requirement, §2.3
-- visibility (soft commit), §2.10
+- vector search, **§3.6**
 
-### W
+### W {.unlisted}
 
-- wildcard query, **§1.4.5**; embedded vs. leading, §1.4.5; n-gram alternative, §1.4.5
+- wildcards, **§1.4.5**; cost, §3.13
 
-### Z
+### Z {.unlisted}
 
-- ZooKeeper, **§4.2**; on dedicated nodes, §4.2; deprecated client-side connection, §2.6
+- ZooKeeper, **§4.2**

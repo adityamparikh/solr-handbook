@@ -6,10 +6,10 @@ from kit import BAD, DICT, DOCV, INK, LINE, MUTED, POST, STORE, TINT, VEC, WHITE
 fig = lambda name, h, alt, w=800: figure("03-search", name, w, h, alt)  # noqa: E731
 
 
-@fig("query-lifecycle", 330, "A query moves through five stations: parse, match, filter, score and collect, then fetch and facet, each reading a different structure.")
+@fig("query-lifecycle", 330, "A query moves through six stations: parse, match, filter, score, facet and fetch, each reading a different structure.")
 def _(f):
-    st = [("Parse", ["text becomes", "a query tree"], None), ("Match", ["terms, then", "doc lists"], POST), ("Filter", ["keep only", "what fq allows"], None), ("Score", ["rank, keep", "the top 20"], None), ("Facet", ["count over", "all matches"], DOCV), ("Fetch", ["read titles", "for the page"], STORE)]
-    n = ["", "207,965", "31,400", "20", "31,400", "20"]
+    st = [("Parse", ["text becomes", "a query tree"], None), ("Match", ["terms, then", "doc lists"], POST), ("Filter", ["keep only", "what fq allows"], None), ("Score", ["rank all, keep", "the top 20"], None), ("Facet", ["count over", "all matches"], DOCV), ("Fetch", ["read titles", "for the page"], STORE)]
+    n = ["", "200,000", "30,000", "30,000", "30,000", "20"]
     for i, (t, ls, c) in enumerate(st):
         x = 16 + i * 130
         f.card(x, 70, 118, 96, t, ls, c, align="middle")
@@ -19,12 +19,12 @@ def _(f):
             f.text(x + 59, 196, n[i], 16, "mono", True, INK, "middle")
     f.chip(16, 34, "q=title:stranger  fq=platforms:Netflix", INK)
     f.note(16, 196, "Shows touched")
-    f.note(16, 250, "Matching and faceting work on every hit. Scoring keeps only the best few, and fetching reads only those.", color=INK)
-    f.note(16, 274, "That is why a page of 20 stays cheap even when 200,000 shows match. (Counts are illustrative.)", color=INK)
-    f.note(16, 306, "Colours: blue is postings, green is doc values, brown is stored fields.")
+    f.note(16, 250, "Matching, scoring and counting touch every hit. Only the best 20 are kept and fetched.", color=INK)
+    f.note(16, 274, "So the size of the page matters less than the number of shows that match. (Counts are illustrative.)", color=INK)
+    f.note(16, 306, "Colors: blue is postings, green is doc values, brown is stored fields.")
 
 
-@fig("filter-cache", 340, "Three searches with the same Netflix filter. The first computes the filter and caches it, and the next two reuse it.")
+@fig("filter-cache", 318, "Three searches with the same Netflix filter. The first computes the filter and caches it, and the next two reuse it.")
 def _(f):
     f.head(20, 30, "Your search")
     f.head(236, 30, "q: scored every time")
@@ -39,9 +39,8 @@ def _(f):
         if i:
             f.check(690, y)
             f.note(710, y, "cached")
-    f.head(20, 272, "Same bytes, same entry", INK)
-    f.note(20, 296, "status:ongoing and status:\"ongoing\" are stored as two entries. NOW changes every millisecond, so", color=INK)
-    f.note(20, 318, "a filter that uses it is never reused. Round it to NOW/DAY.", color=INK)
+    f.head(20, 272, "Same filter, same entry", INK)
+    f.note(20, 296, "NOW changes every millisecond, so a filter that uses it is never reused. Round it to NOW/DAY.", color=INK)
 
 
 @fig("filter-order", 330, "Cheap filters shrink fifty million shows first, so the expensive post-filter function runs on only a few thousand.")
@@ -83,35 +82,32 @@ def _(f):
     f.note(20, 344, "only move forward, one page at a time.", color=INK)
 
 
-@fig("edismax-scoring", 390, "eDisMax scores each word against each field, keeps the best field for each word, adds the words, then adds phrase boosts and multiplies by recency.")
+@fig("edismax-scoring", 330, "eDisMax scores each word in each field, keeps the best field for each word, adds the words together, adds a phrase bonus and multiplies by a recency boost.")
 def _(f):
-    f.chip(20, 34, "stranger things", INK)
-    f.note(178, 34, "qf=title^3 cast^2 description^1, tie=0")
-    cols = ["title^3", "cast^2", "description^1", "best field"]
-    for j, c in enumerate(cols):
-        f.text(210 + j * 150, 78, c, 15, "mono" if j < 3 else "sans", True, anchor="middle")
-    for i, (w, vs) in enumerate([("stranger", [9.0, 0, 2.1]), ("things", [5.4, 0, 1.3])]):
-        y = 114 + i * 50
+    f.chip(20, 30, "stranger things", INK)
+    for j, c in enumerate(["title^3", "cast^2", "description"]):
+        f.text(220 + j * 150, 72, c, 15, "mono", True, anchor="middle")
+    f.text(690, 72, "keep the best", 15, bold=True, anchor="middle")
+    for i, (w, vs) in enumerate([("stranger", [96, 0, 30]), ("things", [62, 0, 20])]):
+        y = 106 + i * 50
         f.text(24, y, w, 16, "mono", True, DICT)
         for j, v in enumerate(vs):
-            top = v == max(vs)
-            f.box(150 + j * 150, y - 18, 120, 36, f"{v:.1f}" if v else "no match", INK if top else None, 15, "mono" if v else "sans", top, solid=top, ink=None if top else MUTED)
-        f.arrow(574, y, 604, y)
-        f.box(610, y - 18, 100, 36, f"{max(vs):.1f}", INK, 16, bold=True)
-    f.path("M720 100C738 100 738 139 750 139C738 139 738 178 720 178", INK, 2)
-    f.line(20, 206, 780, 206)
-    parts = [("words", "14.4"), ("+ pf phrase", "6.0"), ("+ bq ongoing", "1.5"), ("x boost recency", "0.8")]
+            if v:
+                f.rect(165 + j * 150, y - 12, v, 24, INK if j == 0 else WHITE, INK if j == 0 else MUTED, 3)
+            else:
+                f.note(220 + j * 150, y, "no match", 15, "middle")
+        f.arrow(590, y, 632, y)
+        f.rect(642, y - 12, vs[0], 24, INK, INK, 3)
+    f.line(20, 186, 780, 186)
     x = 20
-    for t, v in parts:
-        w = 158
-        f.card(x, 226, w, 64, t, [v], None, 16, align="middle", font="mono", tsize=15)
-        x += w + 12
-    f.arrow(702, 258, 716, 258)
-    f.text(722, 258, "17.5", 18, "mono", True)
-    assert abs((14.4 + 6.0 + 1.5) * .8 - 17.52) < .01
-    f.note(20, 322, "Taking the best field stops a show from winning just by repeating one word everywhere. pf then rewards", color=INK)
-    f.note(20, 344, "the words sitting together, and boost scales the total, so it must never be zero.", color=INK)
-    f.note(20, 372, "(Scores are illustrative.)")
+    for t, w, c in (("best fields, added", 158, INK), ("+ words together (pf)", 60, POST), ("+ still running (bq)", 20, DOCV)):
+        f.rect(x, 208, w, 26, c, c, 3)
+        f.note(x, 252, t, 15, color=INK)
+        x += 200
+    f.head(622, 221, "x newer shows", size=15)
+    f.note(622, 252, "(boost)", color=INK)
+    f.note(20, 288, "Keeping only the best field stops a show from winning by repeating a word everywhere. The boost multiplies", color=INK)
+    f.note(20, 310, "everything, so it must never be zero.", color=INK)
 
 
 PLATFORMS = [("Netflix", 12), ("Max", 4), ("Hulu", 3), ("Prime Video", 3), ("Disney+", 3), ("Apple TV+", 2), ("Peacock", 2), ("BritBox", 1)]
@@ -138,34 +134,6 @@ def _(f):
     f.note(20, 340, "One pass down one column, with no text to read. Without doc values Solr must rebuild this column in memory first.", 14, color=INK)
 
 
-@fig("bm25-parts", 340, "The BM25 score of one term is its rarity multiplied by a frequency part that is squashed below one and adjusted for document length.")
-def _(f):
-    f.text(20, 40, "score", 20, "mono", True)
-    f.text(92, 40, "=", 20, "mono")
-    f.box(120, 14, 160, 52, "IDF(t)", DICT, 20, bold=True)
-    f.text(300, 40, "x", 20, "mono", anchor="middle")
-    f.rect(322, 14, 458, 52, TINT[POST], POST, 8, 2)
-    f.text(551, 40, "tf / (tf + k1 x length factor)", 19, "mono", True, anchor="middle")
-    f.head(120, 100, "How rare?", DICT)
-    f.head(322, 100, "How often, and in how long a text?", POST)
-    rows = [("stranger", 9000, 1, 1), ("season", 20_000_000, 1, 1), ("stranger x5", 9000, 5, 1), ("stranger, 4x longer", 9000, 1, 4)]
-    N = 50_000_000
-    f.note(20, 134, "In 50M shows")
-    f.note(200, 134, "IDF", anchor="middle")
-    f.note(400, 134, "tf part", anchor="middle")
-    f.note(560, 134, "score")
-    for i, (n, df, tf, L) in enumerate(rows):
-        y = 164 + i * 38
-        idf = math.log(1 + (N - df + .5) / (df + .5))
-        t = tf / (tf + 1.2 * (.25 + .75 * L))
-        f.text(20, y, n, 15, "mono" if " 4" not in n else "sans")
-        f.text(200, y, f"{idf:.2f}", 16, "mono", color=DICT, anchor="middle")
-        f.text(400, y, f"{t:.2f}", 16, "mono", color=POST, anchor="middle")
-        f.rect(460, y - 12, idf * t * 34, 24, INK, INK, 3)
-        f.text(468 + idf * t * 34, y, f"{idf * t:.1f}", 15, "mono", True)
-    f.note(20, 322, "Five mentions do not score five times one. The common word scores almost nothing however often it appears.", color=INK)
-
-
 @fig("lexical-vector-pipelines", 400, "One show description feeds two structures. The analyzer produces terms for the inverted index, and the embedding model produces a vector for the HNSW graph.")
 def _(f):
     f.card(230, 16, 340, 56, "Severance", ["Workers divide their memories..."], STORE, align="middle")
@@ -189,7 +157,7 @@ def _(f):
     f.note(600, 374, "Finds the same meaning", anchor="middle", color=INK)
 
 
-@fig("hnsw-graph-walk", 430, "The HNSW walk starts at an entry point on a sparse top layer, hops towards the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighbourhood.")
+@fig("hnsw-graph-walk", 430, "The HNSW walk starts at an entry point on a sparse top layer, hops towards the query, drops a layer, and repeats until the dense bottom layer, where it searches the neighborhood.")
 def _(f):
     pts = [(90, 40), (170, 18), (235, 52), (300, 22), (360, 50), (425, 20), (475, 48), (140, 58), (400, 62)]
     layers = [(20, "Layer 2", "few nodes, long jumps", [0, 4]), (140, "Layer 1", "more nodes", [0, 2, 4, 6]), (260, "Layer 0", "every show", list(range(9)))]
@@ -211,12 +179,12 @@ def _(f):
     f.path(f"M{ox + 448} 262L{ox + 456} 254M{ox + 448} 254L{ox + 456} 262", INK, 3)
     f.text(ox + 90, 78, "start", 15, anchor="middle")
     f.text(ox + 444, 240, "query", 15, bold=True, anchor="middle")
-    f.note(20, 372, "On each layer, hop to whichever neighbour is closer to the query, and drop down when none is. Only the", color=INK)
+    f.note(20, 372, "On each layer, hop to whichever neighbor is closer to the query, and drop down when none is. Only the", color=INK)
     f.note(20, 394, "bottom layer is searched widely, so a handful of comparisons replaces one per show. The answer is", color=INK)
-    f.note(20, 416, "approximate: a close neighbour the walk never reaches is missed.", color=INK)
+    f.note(20, 416, "approximate: a close neighbor the walk never reaches is missed.", color=INK)
 
 
-@fig("knn-filter-placement", 370, "Asking for four Netflix neighbours. Filtering first walks only Netflix shows and returns four. Filtering afterwards takes the four nearest shows and discards three.")
+@fig("knn-filter-placement", 370, "Asking for four Netflix neighbors. Filtering first walks only Netflix shows and returns four. Filtering afterwards takes the four nearest shows and discards three.")
 def _(f):
     P = [(0, 26, 0), (30, -14, 1), (-32, -10, 0), (12, -42, 0), (-62, 34, 1), (64, 36, 1), (-66, -48, 0), (72, -40, 1), (-96, 0, 0), (100, 4, 0), (26, 66, 0), (-24, 70, 1)]
     order = sorted(range(12), key=lambda i: math.hypot(*P[i][:2]))
@@ -249,7 +217,7 @@ def _(f):
     f.path(f"M{ox + R} {oy}A{R} {R} 0 0 0 {ox} {oy - R}", LINE, 1.5, dash="5 5")
     f.arrow(ox, oy, ox + R, oy, INK, 4)
     f.head(ox + R + 12, oy, "query")
-    for n, c, w in (("Severance", .90, 5), ("Black Mirror", .75, 4), ("Mindhunter", .38, 3), ("Bridgerton", .10, 2)):
+    for n, c, w in (("Severance", .90, 5), ("Black Mirror", .75, 4), ("Mindhunter", .50, 3), ("Bridgerton", .10, 2)):
         a = math.acos(c)
         x, y = ox + R * math.cos(a), oy - R * math.sin(a)
         f.arrow(ox, oy, x, y, VEC, w - 1)
@@ -263,25 +231,10 @@ def _(f):
     f.note(480, 240, "(Values are illustrative.)")
 
 
-@fig("vector-quantization", 290, "Storage per dimension: a full float uses 32 bits, scalar quantization 7 bits, binary 1 bit.")
-def _(f):
-    for i, (n, b, t, q) in enumerate([("Full float", 32, "1,536 bytes", "exact values"), ("Scalar, 7-bit", 7, "about 384 bytes", "small loss"), ("Binary", 1, "48 bytes", "larger loss")]):
-        y = 60 + i * 62
-        f.head(20, y - 9, n)
-        f.note(20, y + 12, q)
-        for k in range(b):
-            f.rect(160 + k * 14.5, y - 14, 12, 28, VEC, VEC, 2)
-        f.text(780, y, t, 16, "mono", True, anchor="end")
-    f.note(160, 24, "Bits for each dimension")
-    f.text(780, 24, "384-dim vector", 15, color=MUTED, anchor="end")
-    f.note(20, 246, "The graph is only fast while its vectors fit in memory. Fewer bits let far more shows fit, at the cost of", color=INK)
-    f.note(20, 268, "rougher distances.", color=INK)
-
-
 @fig("knn-vs-threshold", 290, "knn always returns the nearest three shows, however far away. vectorSimilarity returns every show above the threshold, which may be none.")
 def _(f):
-    S = [("Severance", .92), ("Black Mirror", .84), ("Westworld", .61), ("Bridgerton", .12)]
-    for x, t, q, keep in ((20, "The nearest 3", "{!knn topK=3}", lambda i, v: i < 3), (410, "Everything above 0.8", "{!vectorSimilarity minReturn=0.8}", lambda i, v: v >= .8)):
+    S = [("Severance", .95), ("Black Mirror", .92), ("Mindhunter", .75), ("Bridgerton", .55)]
+    for x, t, q, keep in ((20, "The nearest 3", "{!knn topK=3}", lambda i, v: i < 3), (410, "Everything above 0.9", "{!vectorSimilarity minReturn=0.9}", lambda i, v: v >= .9)):
         f.head(x, 28, t, size=17)
         f.note(x, 52, q)
         for i, (n, v) in enumerate(S):
@@ -290,18 +243,19 @@ def _(f):
             f.text(x, y, n, 15, color=INK if on else MUTED)
             f.rect(x + 104, y - 12, v * 200, 24, VEC if on else WHITE, VEC if on else LINE, 3, dash=None if on else "4 4")
             f.text(x + 112 + v * 200, y, f"{v:.2f}", 15, "mono", on, INK if on else MUTED)
-    f.line(674, 70, 674, 144, BAD, 2, "5 4")
+    f.line(694, 70, 694, 144, BAD, 2, "5 4")
     f.line(395, 20, 395, 216)
-    f.note(20, 254, "The left list always fills its slots, even with a weak match. The right list would rather be short than wrong.", color=INK)
+    f.note(20, 246, "The left list always fills its places, even with a weak match. The right list would rather be short than wrong.", color=INK)
+    f.note(20, 270, "Values are Solr scores for the cosines in the previous picture, (1 + cosine) / 2.")
 
 
-@fig("rrf-fusion", 420, "RRF worked example: Mindhunter ranks first and second, so its two reciprocal ranks add up to the highest fused score. Severance appears in only one list and comes fifth.")
+@fig("rrf-fusion", 420, "Two ranked lists and their merged order. Mindhunter is first by words and second by meaning, and wins. Severance is first by meaning but missing from the word list, and comes fifth.")
 def _(f):
     bm, kn = ["MH", "BB", "BM", "WW", "BRG"], ["SVR", "MH", "BM", "BB", "WW"]
     names = {"MH": "Mindhunter", "BB": "Breaking Bad", "BM": "Black Mirror", "WW": "Westworld", "BRG": "Bridgerton", "SVR": "Severance"}
     f.head(20, 30, "Keyword list", POST)
     f.head(210, 30, "Vector list", VEC)
-    f.head(420, 30, "Fused by 1 / (60 + rank)")
+    f.head(420, 30, "Points added up")
     for i in range(5):
         y = 70 + i * 50
         f.text(20, y, str(i + 1), 16, "mono", color=MUTED)
@@ -317,14 +271,14 @@ def _(f):
         f.text(526, y, names[d], 15, bold=True, anchor="end")
         f.rect(538, y - 14, a * 5000, 28, POST, POST, 2) if a else None
         f.rect(538 + a * 5000, y - 14, b * 5000, 28, VEC, VEC, 2) if b else None
-        f.text(546 + (a + b) * 5000, y, f"{a + b:.4f}", 15, "mono")
+        f.text(546 + (a + b) * 5000, y, ["both lists", "both lists", "both lists", "both lists", "one list", "one list"][i], 15)
     f.arrow(376, 170, 408, 170, INK, 3)
-    f.note(20, 350, "Each list contributes one bar, sized by rank alone, so the raw scores never have to be compared.", color=INK)
-    f.note(20, 374, "Appearing in both lists beats being first in one: Severance tops the vector list and still lands fifth.", color=INK)
+    f.note(20, 350, "Each list gives points for the place alone, so the scores never have to be compared.", color=INK)
+    f.note(20, 374, "A place in both lists beats first place in one: Severance tops the vector list and still comes fifth.", color=INK)
     f.note(20, 398, "Severance is still found, though the keyword search missed it completely.", color=INK)
 
 
-@fig("collapse-expand", 320, "Four matching shows collapse to one per franchise, keeping the highest rated. Expand brings the hidden sibling back alongside.")
+@fig("collapse-expand", 320, "Three matching shows collapse to one per franchise, keeping the highest rated. Expand brings the hidden sibling back alongside.")
 def _(f):
     f.head(20, 30, "Matches")
     for i, (n, r, g) in enumerate([("The Mandalorian", "8.6", "STAR-WARS"), ("Andor", "8.4", "STAR-WARS"), ("Loki", "8.2", "MCU")]):
@@ -368,7 +322,7 @@ def _(f):
     rows = [("title_exact", "Whole title, lower-cased", ["the strangers"], "matches only the full title"),
             ("title_words", "Each word as typed", ["the", "strangers"], "matches whole words"),
             ("title", "Stemmed words", ["stranger"], "also matches stranger, singular"),
-            ("title_prefix", "Every prefix of each word", ["th", "the", "st", "str", "...", "strangers"], "matches while they are still typing")]
+            ("title_prefix", "Every prefix of each word", ["t", "th", "the", "s", "st", "...", "strangers"], "matches while they are still typing")]
     for i, (n, why, ts, m) in enumerate(rows):
         y = 52 + i * 86
         f.arrow(158, 175, 204, y, DICT, 2)
@@ -385,20 +339,20 @@ def _(f):
     f.text(30, 336, "loosest", 15, bold=True)
 
 
-@fig("partial-exact-ranking", 330, "For the input stranger, Stranger ranks first as an exact title, then Stranger Things, The Strangers and Strangerland, each matched by a looser field. Scores are from Solr 10.0.0.")
+@fig("partial-exact-ranking", 330, "For the input stranger, Stranger ranks first as an exact title, then Stranger Things, The Strangers and Strangerland, each matched by a looser field. Scores are from Solr 10.1.0.")
 def _(f):
     f.head(20, 32, "The user types")
     f.chip(146, 32, "stranger", INK)
     f.head(250, 76, "Strictest field that matched")
     f.text(780, 76, "score", 15, color=MUTED, anchor="end")
-    for i, (t, fld, why, s) in enumerate([("Stranger", "title_exact", "the whole title", "1006.2"), ("Stranger Things", "title_words", "a whole word", "4.8"), ("The Strangers", "title", "the same stem", "1.0"), ("Strangerland", "title_prefix", "the start of a word", "0.4")]):
+    for i, (t, fld, why, s) in enumerate([("Stranger", "title_exact", "the whole title", "1010.5"), ("Stranger Things", "title_words", "a whole word", "8.3"), ("The Strangers", "title", "the same stem", "2.3"), ("Strangerland", "title_prefix", "the start of a word", "0.9")]):
         y = 112 + i * 48
         f.text(20, y, str(i + 1), 17, "mono", True, MUTED)
         f.text(44, y, t, 17, bold=True)
         f.box(250, y - 17, 140, 34, fld, DICT, 15, solid=i == 0)
         f.note(406, y, why, color=INK)
         f.text(780, y, s, 16, "mono", True, anchor="end")
-    f.note(20, 308, "One query, nothing missed, and the closest match comes first. (Scores measured on Solr 10.0.0.)", color=INK)
+    f.note(20, 308, "One query, nothing missed, and the closest match comes first. (Scores measured on Solr 10.1.0.)", color=INK)
 
 
 @fig("query-cost-stages", 400, "A query can spend time in five places: walking terms, reading postings, doing work per match, keeping rows in order, and repeating it all on every shard.")
@@ -420,12 +374,12 @@ def _(f):
     f.note(20, 382, "it blows up at least one of these. Find which one and you know the fix.", color=INK)
 
 
-@fig("query-cost-measured", 420, "Measured times: exact term 7.8 milliseconds, prefix 6.9, reversed field 6.3, single-letter prefix 56.5, leading wildcard 72.1, and a leading wildcard that matches nothing 56.5.")
+@fig("query-cost-measured", 400, "Measured times: exact term 4.9 milliseconds, prefix 6.0, reversed field 5.1, single-letter prefix 56.7, leading wildcard 72.8, and a leading wildcard that matches nothing 57.8.")
 def _(f):
     f.head(20, 30, "Same index, one query at a time")
     f.text(780, 30, "matches", 15, color=MUTED, anchor="end")
-    rows = [("title:stranger", 7.8, "207,965", "one term"), ("title:strang*", 6.9, "347,014", "a few neighbouring terms"), ("title_rev:*ranger", 6.3, "207,965", "reversed, so a prefix again"),
-            ("title:s*", 56.5, "713,369", "a huge run of terms"), ("title:*ranger", 72.1, "207,965", "every term in the dictionary"), ("title:*qqq", 56.5, "0", "every term, for nothing")]
+    rows = [("title:stranger", 4.9, "207,965", "one term"), ("title:strang*", 6.0, "347,014", "a few neighboring terms"), ("title_rev:*ranger", 5.1, "207,965", "reversed, so a prefix again"),
+            ("title:s*", 56.7, "713,369", "a huge run of terms"), ("title:*ranger", 72.8, "207,965", "every term in the dictionary"), ("title:*qqq", 57.8, "0", "every term, for nothing")]
     for i, (q, ms, n, why) in enumerate(rows):
         y = 72 + i * 48
         bad = ms > 20
@@ -434,20 +388,5 @@ def _(f):
         f.rect(240, y - 14, ms * 5, 28, BAD if bad else DICT, BAD if bad else DICT, 3)
         f.text(248 + ms * 5, y, f"{ms:.1f} ms", 15, "mono", True)
         f.text(780, y, n, 15, "mono", color=MUTED, anchor="end")
-    f.note(20, 362, "Compare rows 1 and 5. They return the same 207,965 shows, so the extra 64 ms is spent finding the terms.", color=INK)
+    f.note(20, 362, "Compare rows 1 and 5. They return the same 207,965 shows, so the extra 68 ms is spent finding the terms.", color=INK)
     f.note(20, 384, "Row 6 matches nothing and still pays. Row 3 shows the fix.", color=INK)
-    f.note(20, 406, "Solr 10.0.0, 1 million synthetic titles, 2.6 million distinct terms. Median of 21 runs, about 3 ms of it HTTP.", 14)
-
-
-@fig("leading-wildcard-why", 330, "A term lookup narrows a sorted dictionary by its first letters. A leading wildcard has no first letter, so every block must be opened.")
-def _(f):
-    blocks = ["cr..", "ma..", "oz..", "st..", "su..", "th..", "wo.."]
-    for y, q, hit, t, c in ((84, "stranger", {3}, "First letters pick the block. Open one.", INK), (216, "*ranger", set(range(7)), "No first letters. Open every block and test every term.", BAD)):
-        f.chip(20, y, q, INK, 17, 36)
-        for i, b in enumerate(blocks):
-            x = 170 + i * 88
-            on = i in hit
-            f.box(x, y - 26, 78, 52, b, DICT if on and c == INK else (BAD if on else None), 16, solid=on, ink=None if on else MUTED)
-        f.note(170, y + 46, t, color=c)
-    f.head(170, 30, "Sorted dictionary, stored in blocks by prefix", DICT)
-    f.note(20, 306, "The work grows with the number of distinct words in the field, not with the number of matches.", color=INK)

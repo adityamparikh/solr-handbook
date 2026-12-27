@@ -22,6 +22,7 @@ public final class ShowIndexer {
 
   private ShowIndexer() {}
 
+  // snippet:batch
   /** Batched indexing through any SolrClient. Returns the number of documents sent. */
   public static int indexShows(SolrClient client, String collection, Collection<Show> shows)
       throws Exception {
@@ -41,6 +42,7 @@ public final class ShowIndexer {
     }
     return sent;
   }
+  // end:batch
 
   /**
    * Fire-and-forget bulk indexing with internal queues and parallel HTTP (§2.6). In SolrJ

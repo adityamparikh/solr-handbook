@@ -19,6 +19,7 @@ public final class FacetSearch {
    * Terms facet on platforms with an avg(rating) stat sub-facet, a release-year range
    * facet, and a genres terms facet — the §3.3 example.
    */
+  // snippet:facets
   public static JsonQueryRequest platformAndYearFacets(String query) {
     TermsFacetMap platformFacet =
         new TermsFacetMap("platforms").setLimit(10).withStatSubFacet("avg_rating", "avg(rating)");
@@ -32,11 +33,13 @@ public final class FacetSearch {
         .withFacet("year_buckets", yearRange)
         .withFacet("genres", genresFacet);
   }
+  // end:facets
 
   /**
    * §5.5: which genres are most characteristic of a foreground document set, relative to
    * the whole corpus? Returns buckets sorted by relatedness, not by count.
    */
+  // snippet:related
   public static JsonQueryRequest relatedGenres(String foregroundQuery) {
     return new JsonQueryRequest()
         .setQuery("*:*")
@@ -52,4 +55,5 @@ public final class FacetSearch {
                 "sort", "r desc",
                 "facet", Map.of("r", "relatedness($fg,$bg)")));
   }
+  // end:related
 }

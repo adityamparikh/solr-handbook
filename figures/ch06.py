@@ -89,11 +89,11 @@ def _(f):
     f.note(20, 370, "Choose by asking who should be in charge: the model, the app or the person.", color=INK)
 
 
-@fig("search-tool-call", 480, "The client reads the schema first so the model knows the real field names. Then it calls the search tool, the server checks the arguments and queries Solr, and the model writes the answer.")
+@fig("search-tool-call", 480, "The client reads the schema, so the model knows the real field names. The model calls the search tool, the server sends the query to Solr, and the model writes its answer from the result.")
 def _(f):
     f.seq([(80, "User"), (290, "LLM client"), (510, "MCP server"), (720, "Solr")],
-          [(0, 1, "top sci-fi from the 90s?"), (1, 2, "read solr://shows/schema"), (2, 3, "get schema", STORE), (2, 1, "genres, release_year ...", INK, "6 5"), (1, None, "now it knows the real names"),
-           (1, 2, "search(...)"), (2, None, "check the arguments"), (2, 3, "query", STORE), (3, 2, "documents, facets", STORE, "6 5"), (2, 1, "structured result", INK, "6 5"), (1, 0, "answer, citing shows", INK, "6 5")], step=37, hw=62)
+          [(0, 1, "sci-fi on Netflix?"), (1, 2, "read solr://shows/schema"), (2, 3, "get schema", STORE), (3, 2, "fields", STORE, "6 5"), (2, 1, "genres, release_year ...", INK, "6 5"), (1, None, "now it knows the real names"),
+           (1, 2, "search(...)"), (2, 3, "query", STORE), (3, 2, "documents, facets", STORE, "6 5"), (2, 1, "structured result", INK, "6 5"), (1, 0, "answer, citing shows", INK, "6 5")], step=37, hw=62)
 
 
 @fig("mcp-transports", 380, "In STDIO mode the client starts the server as its own child process with no network port. In HTTP mode one server listens for many clients, and needs tokens and TLS.")
@@ -167,17 +167,3 @@ def _(f):
     f.note(20, 268, "When someone says the assistant is slow, the longest bar answers the question. Here it is Solr, so go to", color=INK)
     f.note(20, 290, "debug=timing next (section 3.10). The span also records which tool ran and with what arguments.", color=INK)
     f.note(20, 322, "(Durations are illustrative.)")
-
-
-@fig("packaging", 320, "One Gradle build makes three artifacts: a jar for local development, a JVM container image for shared servers, and a native image that starts in under a second.")
-def _(f):
-    f.box(20, 108, 130, 54, "Gradle build", INK, 16, "sans", True, solid=True)
-    rows = [("Boot jar", "java -jar", "Your laptop", "simplest to debug"), ("JVM image, by Jib", "no startup banner", "Shared HTTP server", "best sustained speed"), ("Native image", "-Pnative", "Started per session", "ready in under a second")]
-    for i, (n, how, wh, why) in enumerate(rows):
-        y = 52 + i * 84
-        f.arrow(154, 135, 204, y, INK, 2.5)
-        f.card(210, y - 31, 210, 62, n, [how], INK, align="middle")
-        f.arrow(424, y, 484, y, INK, 2.5)
-        f.head(496, y - 11, wh)
-        f.note(496, y + 13, why)
-    f.note(20, 294, "STDIO clients launch the server every session, so startup time is time the user waits. That is what native buys.", 14.5, color=INK)

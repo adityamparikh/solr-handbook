@@ -24,11 +24,12 @@ public final class OptimisticLocking {
    * and retry on a 409 conflict. Returns false if the document does not exist or the
    * update lost the race {@code maxRetries} times.
    */
+  // snippet:retry
   public static boolean updateRatingWithRetry(
       SolrClient client, String collection, String id, UnaryOperator<Float> change, int maxRetries)
       throws Exception {
     for (int attempt = 0; attempt < maxRetries; attempt++) {
-      // Real-Time Get (NOT /select — a query could return stale, pre-commit state).
+      // Real-Time Get, not a query: a query could return the state before the last commit.
       SolrDocument current = client.getById(collection, id);
       if (current == null) {
         return false;
@@ -53,6 +54,7 @@ public final class OptimisticLocking {
     }
     return false;
   }
+  // end:retry
 
   /** Insert-only: fails with 409 if the document already exists. */
   public static void insertOnly(SolrClient client, String collection, SolrInputDocument doc)

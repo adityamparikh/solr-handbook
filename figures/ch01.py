@@ -187,14 +187,12 @@ def _(f):
     f.note(c + 86, 101, "a segment of their own")
     f.note(30, 144, "Red shows were deleted later.", 14, color=BAD)
     f.head(30, 178, "2  A query visits every segment, then combines the results")
-    f.chip(30, 216, "q=title:stranger", DICT)
+    f.chip(30, 216, "q=title:stranger", INK)
+    f.arrow(196, 216, 240, 216, INK, 2.5)
     for i, n in enumerate(["_0", "_1", "_2"]):
-        f.arrow(196, 216, 262 + i * 100, 216, POST) if i == 0 else None
-        f.box(268 + i * 92, 201, 60, 30, n, None, 14, bold=True)
-        if i:
-            f.line(268 + i * 92 - 30, 216, 268 + i * 92 - 2, 216, POST, 2)
-    f.arrow(516, 216, 560, 216, POST)
-    f.box(566, 201, 130, 30, "one ranked list", OK, 14, "sans")
+        f.box(248 + i * 74, 201, 60, 30, n, None, 14, bold=True)
+    f.arrow(464, 216, 508, 216, INK, 2.5)
+    f.box(516, 201, 130, 30, "one ranked list", INK, 14, "sans")
     f.head(30, 268, "3  A merge rewrites them as one, leaving the deleted shows behind")
     seg(30, 290, "_3", [1, 3, 4, 6, 7, 8, 9], cols=7)
     f.box(330, 312, 28, 28, "2", BAD, 14, dash="3 3", ink=BAD)
@@ -261,7 +259,7 @@ def _(f):
         f.circle(x + px, y + py, 9, VEC if i == 6 else TINT[VEC], VEC, 2)
     x, y = 20 + 2 * (W + 20), 20 + H + 20
     f.rect(x, y, W, H, "none", LINE, 10, 2, "6 5")
-    f.head(x + 14, y + 24, "Remember the colours", size=17)
+    f.head(x + 14, y + 24, "Remember the colors", size=17)
     for i, s in enumerate(["Each structure keeps its", "colour in every figure of", "this book. When you see", "amber, a query is in the", "term dictionary. When you", "see green, it is reading", "doc values."]):
         f.text(x + 14, y + 56 + i * 22, s, 15, color=MUTED)
 
@@ -365,9 +363,9 @@ def _(f):
     f.note(30, 368, "Terms are shown unstemmed. A stemmed field stores stems, so the walk would find fewer, shorter entries.")
 
 
-@fig("wildcard-cost", 330, "How much of the dictionary each wildcard reads: a trailing wildcard about 50 terms, an embedded one about 5,000, a leading one all 10 million.")
+@fig("wildcard-cost", 330, "How much of the dictionary each wildcard reads: a trailing wildcard reads a few terms, an embedded one every word with the same first letter, a leading one everything.")
 def _(f):
-    rows = [("strang*", "Seek to \"strang\"", .665, .012, "~50 terms", DICT), ("t?ings", "Seek to \"t\", test each", .70, .07, "~5,000 terms", DICT), ("*hings", "Nowhere to seek", 0, 1, "~10,000,000 terms", BAD)]
+    rows = [("strang*", "Seek to \"strang\"", .665, .012, "a few terms", DICT), ("t?ings", "Seek to \"t\", test each", .70, .07, "every t word", DICT), ("*hings", "Nowhere to seek", 0, 1, "every term", BAD)]
     X, W = 230, 370
     f.head(X, 32, "Term dictionary, a to z", DICT)
     f.head(620, 32, "Terms read")
@@ -378,7 +376,7 @@ def _(f):
         f.rect(X, y - 22, W, 40, WHITE, LINE, 6)
         f.rect(X + a * W, y - 22, max(w * W, 6), 40, c, c, 3 if w < 1 else 6)
         f.head(620, y - 2, n, c, 17)
-    f.note(30, 310, "Shaded widths show where each scan starts and ends. They are not to scale: 50 of 10 million would be invisible.")
+    f.note(30, 310, "Shaded widths show where each scan starts and ends. Not to scale.")
 
 
 @fig("reversed-wildcard", 390, "Terms ending in hings are scattered through the normal dictionary. Reversed, they share the prefix sgnih and sit side by side.")
@@ -401,7 +399,7 @@ def _(f):
     y0, y1 = 108 + hits[0] * 34, 108 + hits[-1] * 34
     f.arrow(590, y0 - 12, 590, y1 + 14, OK, 3)
     f.head(606, (y0 + y1) / 2 - 10, "Seek, walk, stop", OK)
-    f.note(606, (y0 + y1) / 2 + 12, "matches are neighbours")
+    f.note(606, (y0 + y1) / 2 + 12, "matches are neighbors")
     f.line(408, 24, 408, 330)
     f.note(30, 364, "Reversing turns \"ends with\" into \"starts with\". The price is storing every term twice.", color=INK)
 
@@ -510,54 +508,43 @@ def _(f):
     f.note(66, 432, "Large dot: reads a run of terms, not just one. That run is where the cost hides.", color=INK)
 
 
-@fig("bm25-levers", 330, "Three BM25 curves: term frequency saturates, rare terms weigh more, and long documents are discounted.")
+@fig("bm25-levers", 300, "Three curves. Score rises quickly with the first repeats of a word and then flattens. Rare words score higher than common ones. Longer text scores lower.")
 def _(f):
-    PW, PH = 200, 150
-    def plot(x0, title, xl, curves, xmax, ymax):
-        y0 = 226
-        f.head(x0, 32, title)
-        f.line(x0, y0, x0 + PW, y0, INK)
-        f.line(x0, y0, x0, y0 - PH, INK)
-        for fn, c, dash in curves:
-            pts = [(x0 + PW * i / 60, y0 - PH * fn(xmax * i / 60) / ymax) for i in range(61)]
-            f.path("M" + "L".join(f"{a:.1f} {b:.1f}" for a, b in pts), c, 3, dash=dash)
-        f.note(x0 + PW / 2, y0 + 18, xl, 14, "middle")
-        return y0
-    def legend(x, y, names):
-        for i, (n, (c, dash)) in enumerate(zip(names, [(MUTED, None), (INK, None), (MUTED, "6 5")])):
-            f.line(x - 30, y + i * 20, x - 8, y + i * 20, c, 3, dash)
-            f.text(x, y + i * 20, n, 14)
-    tf = lambda k: lambda t: t / (t + k)  # noqa: E731
+    PW, PH, Y0 = 200, 140, 200
+
+    def plot(x0, title, xl, fn, xmax, ymax, c, note):
+        f.head(x0, 28, title)
+        f.line(x0, Y0, x0 + PW, Y0, INK)
+        f.line(x0, Y0, x0, Y0 - PH, INK)
+        pts = [(x0 + PW * i / 60, Y0 - PH * fn(xmax * i / 60) / ymax) for i in range(61)]
+        f.path("M" + "L".join(f"{a:.1f} {b:.1f}" for a, b in pts), c, 4)
+        f.note(x0 + PW / 2, Y0 + 20, xl, 15, "middle")
+        for j, t in enumerate(note):
+            f.note(x0, 256 + j * 22, t, 15, color=INK)
+
     N = 1000
     idf = lambda s: math.log(1 + (N - s * N + .5) / (s * N + .5))  # noqa: E731
-    ln = lambda b: lambda r: 2.2 / (1 + 1.2 * (1 - b + b * r))  # noqa: E731
-    plot(40, "Repeats fade", "times the word appears", [(tf(.5), MUTED, None), (tf(1.2), INK, None), (tf(3), MUTED, "6 5")], 20, 1.05)
-    legend(168, 158, ["k1 = 0.5", "1.2", "3"])
-    plot(300, "Rare words win", "share of shows with the word", [(lambda s: idf(.01 + s * .98), DICT, None)], 1, idf(.01) * 1.05)
-    f.text(322, 82, "mindhunter", 14, "mono", color=DICT)
-    f.text(496, 204, "season", 14, "mono", color=DICT, anchor="end")
-    plot(560, "Long text is discounted", "length, relative to average", [(ln(0), MUTED, "6 5"), (ln(.75), INK, None), (ln(1), MUTED, None)], 4, 2.3 * 1.15)
-    legend(684, 72, ["b = 1", "0.75", "0"])
-    for x, a, b in ((40, "Smaller k1 flattens sooner:", "word 10 barely beats word 5."), (300, "One rare match says more", "than ten common ones."), (560, "At b = 0 length is ignored.", "At b = 1 it counts fully.")):
-        f.note(x, 278, a, 15, color=INK)
-        f.note(x, 299, b, 15, color=INK)
+    plot(40, "Repeats fade", "times the word appears", lambda t: t / (t + 1.2), 20, 1.05, INK, ["The tenth mention adds", "almost nothing."])
+    plot(300, "Rare words count more", "how common the word is", lambda s: idf(.01 + s * .98), 1, idf(.01) * 1.05, DICT, ["mindhunter says more", "than season."])
+    f.text(322, 78, "mindhunter", 15, "mono", color=DICT)
+    f.text(496, 176, "season", 15, "mono", color=DICT, anchor="end")
+    plot(560, "Long text counts less", "length of the text", lambda r: 2.2 / (1 + 1.2 * (.25 + .75 * r)), 4, 1.8, INK, ["A match in a title beats", "one in a long synopsis."])
 
 
-@fig("engine-decision", 480, "A ladder of questions that ends at Solr only when transactions, vectors alone, small Postgres search and log analytics have been ruled out.")
+@fig("engine-decision", 456, "A ladder of questions. Transactions lead to a relational database, similarity search only to a vector database, small search inside Postgres to Postgres full-text search, and monitoring logs and metrics to OpenSearch or Elasticsearch. What remains is Solr, OpenSearch or Elasticsearch.")
 def _(f):
-    qs = [("Is it mainly transactions and exact lookups?", "Relational database", INK),
-          ("Only similarity of meaning, never keywords?", "Dedicated vector database", INK),
-          ("One Postgres table, a few million rows, no facets?", "Postgres full-text search", INK),
-          ("Logs, metrics, observability?", "OpenSearch or Elasticsearch", INK)]
-    for i, (q, a, c) in enumerate(qs):
-        y = 44 + i * 90
+    qs = [("Is it mainly transactions and exact lookups?", "Relational database"),
+          ("Only similarity of meaning, never keywords?", "Vector database"),
+          ("Already in Postgres, and no live counts needed?", "Postgres full-text search"),
+          ("Monitoring: logs, metrics, dashboards, alerts?", "OpenSearch, Elasticsearch")]
+    for i, (q, a) in enumerate(qs):
+        y = 40 + i * 88
         f.box(30, y - 24, 400, 48, q, None, 16, "sans")
         f.arrow(434, y, 516, y, OK, 2.5)
         f.text(472, y - 14, "yes", 15, bold=True, color=OK, anchor="middle")
-        f.box(522, y - 24, 248, 48, a, c, 16, "sans", True)
-        f.arrow(230, y + 26, 230, y + 64, MUTED, 2.5)
-        f.text(246, y + 45, "no", 15, bold=True, color=MUTED)
-    y = 412
-    f.rect(30, y - 8, 740, 58, INK, INK, 10)
-    f.text(400, y + 11, "Solr territory", 18, bold=True, color=WHITE, anchor="middle")
-    f.text(400, y + 34, "facets, tuned relevance, hybrid lexical and vector search, tens of millions of documents", 15, color=WHITE, anchor="middle")
+        f.box(522, y - 24, 248, 48, a, INK, 16, "sans", True)
+        f.arrow(230, y + 26, 230, y + 62, MUTED, 2.5)
+        f.text(246, y + 44, "no", 15, bold=True, color=MUTED)
+    f.rect(30, 372, 740, 62, INK, INK, 10)
+    f.text(400, 392, "Solr, OpenSearch or Elasticsearch", 18, bold=True, color=WHITE, anchor="middle")
+    f.text(400, 416, "Choose Solr for the Apache license, strong facets and running it yourself", 15, color=WHITE, anchor="middle")

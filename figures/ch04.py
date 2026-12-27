@@ -24,25 +24,6 @@ def _(f):
     f.note(20, 392, "Documents and queries take the solid arrows. ZooKeeper only holds the map, so it stays small and must stay fast.", 14.5, color=INK)
 
 
-@fig("shard-replica-layout", 330, "Two shards each own half of the hash range. Copies of each shard sit on different nodes, so losing one node loses no data.")
-def _(f):
-    f.head(20, 30, "Hash of the id picks the shard")
-    f.rect(20, 50, 376, 40, TINT[STORE], STORE, 6)
-    f.rect(404, 50, 376, 40, WHITE, STORE, 6, 2)
-    f.text(208, 70, "shard1  80000000 to ffffffff", 15, "mono", anchor="middle")
-    f.text(592, 70, "shard2  00000000 to 7fffffff", 15, "mono", anchor="middle")
-    lay = [("shard1", "leader"), ("shard1", "NRT"), ("shard1", "PULL")], [("shard2", "PULL"), ("shard2", "leader"), ("shard2", "NRT")]
-    for i in range(3):
-        x = 20 + i * 260
-        f.rect(x, 124, 240, 132, WHITE, INK, 10, 2)
-        f.head(x + 14, 146, f"solr-{i}")
-        for j in range(2):
-            s, r = lay[j][i]
-            f.box(x + 14, 164 + j * 42, 212, 34, f"{s} {r}", STORE, 15, bold=r == "leader", solid=r == "leader")
-    f.note(20, 288, "Every node holds one copy of each shard. If solr-0 dies, shard1 still has an NRT copy that can take over", color=INK)
-    f.note(20, 310, "as leader and a PULL copy that keeps answering queries.", color=INK)
-
-
 @fig("replica-types", 350, "NRT replicas analyze and index every document themselves. TLOG replicas keep a log and copy finished segments. PULL replicas only copy segments.")
 def _(f):
     f.head(20, 30, "What each follower does when the leader gets a write")
@@ -70,12 +51,12 @@ def _(f):
 def _(f):
     f.head(20, 30, "Plain ids scatter")
     f.head(420, 30, "A shared prefix keeps them together")
-    for x, ids, dest in ((20, ["TM-001", "AND-001"], [0, 1]), (420, ["STAR-WARS!TM-001", "STAR-WARS!AND-001"], [0, 0])):
+    for x, ids, dest in ((20, ["TM-001", "AND-001"], [1, 0]), (420, ["STAR-WARS!TM-001", "STAR-WARS!AND-001"], [1, 1])):
         w = 100 if x == 20 else 176
         for i, d in enumerate(ids):
             y = 76 + i * 60
             f.box(x, y - 18, w, 36, d, STORE, 15)
-            f.arrow(x + w + 4, y, x + 256, 76 + dest[i] * 60 + (10 if dest == [0, 0] and i else 0), INK, 2.5)
+            f.arrow(x + w + 4, y, x + 256, 76 + dest[i] * 60 - (10 if dest == [1, 1] and not i else 0), INK, 2.5)
         for s in range(2):
             on = s in dest
             f.box(x + 262, 54 + s * 60, 90, 44, f"shard{s + 1}", INK if on else None, 15, bold=True, solid=on, ink=None if on else MUTED)
@@ -85,8 +66,8 @@ def _(f):
     f.rect(394, 224, 386, 40, WHITE, LINE, 6)
     f.text(205, 244, "upper 16 bits: hash of STAR-WARS", 15, anchor="middle")
     f.text(587, 244, "lower 16 bits: hash of TM-001", 15, anchor="middle")
-    f.note(20, 294, "Shards own ranges of this number, so the upper bits decide the shard. Collapse (section 3.9) needs a group", color=INK)
-    f.note(20, 316, "to live on one shard, which is what the prefix buys.", color=INK)
+    f.note(20, 294, "Shards own ranges of this number, so the upper bits decide the shard. Collapsing needs a group", color=INK)
+    f.note(20, 316, "to live on one shard, and a shared prefix puts it there.", color=INK)
 
 
 @fig("leader-election", 400, "Replicas queue for leadership before anything fails, each watching the one ahead. When the leader's session ends, the next in line is notified, syncs and takes over.")
@@ -109,7 +90,8 @@ def _(f):
             f.text(x + 156, y + 20, role, 15, color=ink, anchor="end")
             if i and not (k == 2 and i == 1):
                 hot = k == 1 and i == 1
-                f.arrow(x - 4, y + 30, x - 74, y + 30, BAD if hot else MUTED, 2.5 if hot else 2)
+                a, b = (x - 74, x - 4) if hot else (x - 4, x - 74)
+                f.arrow(a, y + 30, b, y + 30, BAD if hot else MUTED, 2.5 if hot else 2)
                 f.text(x - 39, y + 14, "alert!" if hot else "watch", 14, color=BAD if hot else MUTED, anchor="middle")
     f.note(20, 128, "Each watches only the ticket ahead of its own, so a crash wakes one node, not all of them.", color=INK)
     f.note(20, 266, "B compares its log with C (peer sync) to be sure nothing is missing, then registers as leader.", color=INK)
@@ -117,7 +99,7 @@ def _(f):
     f.note(60, 366, "back of the queue.", color=MUTED)
 
 
-@fig("replica-recovery", 330, "A replica goes from down to recovering to active. A small gap is closed from a peer's log, and a large gap needs a full copy of the index.")
+@fig("replica-recovery", 330, "A replica goes from down to recovering to active. A small gap is closed from a peer's log, and a large gap needs a full copy of the index. After repeated failures it stops in the state recovery failed.")
 def _(f):
     f.box(20, 60, 130, 56, "DOWN", BAD, 16, bold=True)
     f.box(270, 60, 170, 56, "RECOVERING", None, 16, bold=True)
@@ -127,10 +109,9 @@ def _(f):
     f.text(209, 72, "node is back", 15, anchor="middle")
     f.arrow(444, 88, 614, 88, INK, 2.5)
     f.text(529, 72, "caught up", 15, anchor="middle")
-    f.arrow(320, 120, 320, 194, BAD, 2.5)
-    f.text(308, 158, "copy failed", 15, color=BAD, anchor="end")
-    f.arrow(392, 196, 392, 120, INK, 2.5)
-    f.text(404, 158, "wait, then retry", 15)
+    f.arrow(355, 120, 355, 194, BAD, 2.5)
+    f.text(343, 158, "gave up after many retries", 15, color=BAD, anchor="end")
+    f.note(270, 274, "needs a person", color=BAD)
     f.path("M695 56C695 10 85 10 85 52", BAD, 2, dash="6 5")
     f.arrow(85, 48, 85, 56, BAD, 2)
     f.text(390, 40, "node lost", 15, color=BAD, anchor="middle")
@@ -142,12 +123,12 @@ def _(f):
     f.note(20, 300, "Only ACTIVE replicas serve queries, so users never see the stale copy while it recovers.", color=INK)
 
 
-@fig("distributed-query", 420, "A two-phase distributed query. First every shard returns only ids and scores. The aggregator merges them, then fetches full documents just for the winners.")
+@fig("distributed-query", 540, "A two-phase distributed query. First every shard returns only ids and scores. The aggregator merges them, then fetches full documents just for the winners.")
 def _(f):
     f.seq([(90, "Client"), (290, "Any node"), (500, "Shard 1"), (690, "Shard 2")],
-          [(0, 1, "q=stranger, rows=3"), (1, 2, "top 3 ids and scores?", POST), (1, 3, "the same question, in parallel", POST), (2, 1, "ST 9.1, WW 4.0, OZ 2.2", POST, "6 5"), (3, 1, "SVR 6.3, BM 5.8, LK 1.9", POST, "6 5"),
-           (1, None, "merge: ST, SVR, BM"), (1, 2, "full ST-001, please", STORE), (1, 3, "full SVR-001 and BM-001", STORE)], step=39, hw=66)
-    f.note(400, 398, "Six small rows travel first and three full documents second, instead of six full documents.", anchor="middle", color=INK)
+          [(0, 1, "q=stranger, rows=3"), (1, 2, "top 3 ids and scores?", POST), (1, 3, "the same question, in parallel", POST), (2, 1, "ST 9.1, BM 5.8, WW 4.0", POST, "6 5"), (3, 1, "SVR 6.3, OZ 2.2, TC 1.2", POST, "6 5"),
+           (1, None, "merge: ST, SVR, BM"), (1, 2, "ST and BM in full, please", STORE), (1, 3, "SVR in full, please", STORE), (2, 1, "2 shows", STORE, "6 5"), (3, 1, "1 show", STORE, "6 5"), (1, 0, "3 shows", INK, "6 5")], step=39, hw=66)
+    f.note(400, 518, "Six small rows travel first and three full documents second, instead of six full documents.", anchor="middle", color=INK)
 
 
 @fig("scaling-shards-replicas", 360, "Adding shards splits the documents so each piece is smaller. Adding replicas copies them so more queries can run at once.")
@@ -169,11 +150,11 @@ def _(f):
     f.note(430, 224, "Each query visits one copy.", color=INK)
     f.note(430, 246, "Three times as many can run.", color=INK)
     f.note(430, 274, "Helps: throughput, availability.")
-    f.note(20, 324, "Extra shards are not free: every query now waits for the slowest one and pays to merge. Below roughly", color=INK)
-    f.note(20, 346, "50 to 100 million documents per shard, more shards usually make things slower.", color=INK)
+    f.note(20, 324, "Extra shards are not free: every query now waits for the slowest one and pays to merge.", color=INK)
+    f.note(20, 346, "Start with one shard, and split when your own tests say so.", color=INK)
 
 
-@fig("k8s-operator-topology", 390, "You apply a SolrCloud resource. The operator watches it and creates a StatefulSet of Solr pods with their own disks, a headless service, and links to ZooKeeper.")
+@fig("k8s-operator-topology", 366, "You apply a SolrCloud resource. The operator watches it and creates a StatefulSet of Solr pods with their own disks, and connects them to ZooKeeper.")
 def _(f):
     f.card(20, 24, 170, 70, "SolrCloud", ["what you want: 3 nodes"], INK, align="middle")
     f.card(290, 24, 190, 70, "Solr Operator", ["compares and corrects"], INK, align="middle", solid=True)
@@ -195,10 +176,10 @@ def _(f):
     f.arrow(584, 250, 616, 254, MUTED, 2, dash="5 5")
     f.note(20, 320, "Edit the resource and the operator does the rest: rolling restarts one pod at a time, new nodes, TLS mounts.", color=INK)
     f.note(20, 342, "A restarted pod keeps its name and its disk, so it catches up from a peer rather than copying everything.", color=INK)
-    f.note(20, 370, "Check section 4.12 for which operator version supports Solr 10.")
 
 
-@fig("security-layers", 330, "A request passes four gates: network, TLS, authentication and authorization. Each stops a different attacker, and authorization lets unmatched requests through by default.")
+
+@fig("security-layers", 296, "A request passes four gates: network, TLS, authentication and authorization. Each stops a different attacker, and authorization lets unmatched requests through by default.")
 def _(f):
     g = [("Network", "Can you reach", "port 8983?", "firewall"), ("TLS", "Can anyone", "read this?", "encryption"), ("Authentication", "Who are you?", "", "401 if unknown"), ("Authorization", "May you do", "this?", "403 if forbidden")]
     f.arrow(12, 90, 40, 90, INK, 3)
@@ -208,7 +189,6 @@ def _(f):
         f.note(x + 70, 172, r, 15, "middle", BAD if i > 1 else MUTED)
         f.arrow(x + 143, 90, x + 165, 90, INK, 3)
     f.box(720, 66, 64, 48, "Solr", STORE, 17, "sans", True, solid=True)
-    f.head(20, 216, "Two gates that fail open", BAD)
-    f.note(20, 242, "Leave out blockUnknown and some versions let anonymous requests in. Write blockUnknown: true.", color=INK)
-    f.note(20, 266, "A request that no permission matches is allowed for any signed-in user. End the list with an \"all\" rule.", color=INK)
-    f.note(20, 300, "Solr ships with all four gates open.")
+    f.head(20, 212, "The last gate lets unknown requests through", BAD)
+    f.note(20, 238, "A request that no rule matches is allowed for anyone who is signed in.", color=INK)
+    f.note(20, 270, "A new Solr listens only on its own machine. The other three gates are open until you close them.")

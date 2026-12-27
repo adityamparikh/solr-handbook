@@ -22,7 +22,7 @@ HERE = Path(__file__).parent
 OUT = HERE.parent / "chapters" / "figures"
 
 INK, MUTED, LINE, PAPER, WHITE = "#22303C", "#5F6C78", "#C9D1D8", "#FBFAF6", "#FFFFFF"
-DICT, POST, DOCV, STORE, VEC = "#C8640C", "#2463A6", "#26784A", "#80603C", "#7346AE"
+DICT, POST, DOCV, STORE, VEC = "#AD5208", "#2463A6", "#26784A", "#80603C", "#7346AE"
 BAD = "#B93226"
 OK = INK  # results and successes: never green, because green is doc values
 TINT = {DICT: "#FCE9D6", POST: "#DDEAF7", DOCV: "#DBF0E3", STORE: "#EFE6DA",

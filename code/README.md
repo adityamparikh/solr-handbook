@@ -1,4 +1,4 @@
-# Companion code — *Apache Solr: A Practical Engineering Handbook*
+# Companion code for *The Apache Solr Handbook*
 
 Runnable, tested Java code for the examples in the book. Everything here targets
 **Solr 10.1.0** and **SolrJ 10.1.0** on **Java 21**, and is verified against a real Solr

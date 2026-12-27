@@ -21,6 +21,7 @@ public final class Ndcg {
    *     count as grade 0
    * @param k evaluation depth, e.g. 10 for NDCG@10
    */
+  // snippet:ndcg
   public static double ndcg(List<String> ranked, Map<String, Integer> grades, int k) {
     double dcg = 0;
     for (int i = 0; i < Math.min(k, ranked.size()); i++) {
@@ -35,6 +36,7 @@ public final class Ndcg {
     }
     return idcg == 0 ? 0 : dcg / idcg;
   }
+  // end:ndcg
 
   /** Mean NDCG@k across queries: rankings and judgments keyed by query string. */
   public static double meanNdcg(

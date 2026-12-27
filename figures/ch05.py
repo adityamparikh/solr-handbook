@@ -38,65 +38,53 @@ def dcg(g):
     return sum((2 ** x - 1) / math.log2(i + 2) for i, x in enumerate(g))
 
 
-@fig("ndcg", 370, "NDCG compares your order of results with the ideal order. Higher places count more, so putting a poor result first costs the most.")
+@fig("ndcg", 330, "Your order of four shows beside the best order. Higher places count more, and a poor show in first place costs the most.")
 def _(f):
     mine, best = [1, 3, 0, 2], [3, 2, 1, 0]
     names = {3: "Stranger Things", 2: "Black Mirror", 1: "Westworld", 0: "Bridgerton"}
-    f.note(20, 28, "Grades for the query \"stranger things\", from 0 (wrong) to 3 (perfect)", color=INK)
-    f.head(20, 62, "Rank and weight")
-    f.head(170, 62, "Your order")
-    f.head(480, 62, "Ideal order")
+    f.note(20, 28, "Grades for the search \"stranger things\", from 0 (wrong) to 3 (exactly right)", color=INK)
+    f.head(20, 62, "How much it counts")
+    f.head(200, 62, "Your order")
+    f.head(500, 62, "The best order")
     for i in range(4):
         y = 98 + i * 44
         w = 1 / math.log2(i + 2)
         f.text(20, y, str(i + 1), 16, "mono", True)
-        f.rect(42, y - 12, w * 60, 24, INK, INK, 3)
-        f.text(48 + w * 60, y, f"{w:.2f}", 15, "mono", color=MUTED)
-        for x, g in ((170, mine[i]), (480, best[i])):
-            ok = mine[i] == best[i] or x == 480
-            f.box(x, y - 16, 150, 32, names[g], STORE, 15, "sans")
-            f.box(x + 156, y - 16, 30, 32, str(g), None, 15, bold=True)
-            f.text(x + 198, y, f"+{(2 ** g - 1) * w:.2f}", 15, "mono", color=INK if ok else BAD)
-    a, b = dcg(mine), dcg(best)
-    f.line(20, 274, 780, 274)
-    f.text(170, 296, f"DCG {a:.2f}", 16, "mono", True)
-    f.text(480, 296, f"DCG {b:.2f}", 16, "mono", True)
-    f.text(20, 336, f"NDCG = {a:.2f} / {b:.2f} = {a / b:.2f}", 18, "mono", True)
-    f.note(330, 336, "1.00 is perfect. Swapping ranks 1 and 2 alone would fix most of it.", 14.5, color=INK)
+        f.rect(42, y - 12, w * 120, 24, INK, INK, 3)
+        for x, g in ((200, mine[i]), (500, best[i])):
+            f.box(x, y - 16, 160, 32, names[g], STORE, 15, "sans")
+            f.box(x + 166, y - 16, 34, 32, str(g), INK if g == 3 else None, 16, bold=True, solid=g == 3)
+    f.line(20, 266, 780, 266)
+    f.text(200, 296, f"NDCG {dcg(mine) / dcg(best):.2f}", 18, "mono", True)
+    f.text(500, 296, "NDCG 1.00", 18, "mono", True)
+    f.note(20, 296, "Your score", color=INK)
 
 
-@fig("signals-rollup", 330, "Raw clicks are grouped by query and show, counted, then scaled so the most-clicked show for each query gets weight one.")
+@fig("signals-rollup", 290, "Single clicks on the left are grouped by search text and show, and become rows with a count: stranger things and Stranger Things 940, stranger things and Black Mirror 62.")
 def _(f):
-    f.head(20, 30, "Raw clicks")
-    f.head(300, 30, "Count each pair")
-    f.head(580, 30, "Scale to 0 to 1")
+    f.head(20, 30, "Clicks, as they happen")
+    f.head(430, 30, "One row for each pair, every hour")
     raw = [("stranger things", "ST-001"), ("stranger things", "ST-001"), ("stranger things", "BM-001"), ("the office", "TO-001"), ("stranger things", "ST-001")]
     for i, (q, d) in enumerate(raw):
         y = 66 + i * 34
-        f.rect(20, y - 14, 220, 28, WHITE, LINE, 5)
-        f.text(30, y, q, 14)
-        f.text(230, y, d, 14, "mono", True, anchor="end")
-    f.note(20, 240, "... thousands more")
-    agg = [("stranger things", "ST-001", 940), ("stranger things", "BM-001", 62), ("the office", "TO-001", 510)]
-    mx = {"stranger things": 940, "the office": 510}
-    f.arrow(246, 134, 292, 134, INK, 3)
-    f.arrow(524, 134, 572, 134, INK, 3)
-    for i, (q, d, n) in enumerate(agg):
-        y = 78 + i * 54
-        f.rect(300, y - 22, 218, 44, TINT[STORE], STORE, 6)
-        f.text(310, y - 8, q, 14)
-        f.text(310, y + 10, d, 14, "mono", True)
-        f.text(508, y, str(n), 17, "mono", True, anchor="end")
-        w = math.log1p(n) / math.log1p(mx[q])
-        f.rect(580, y - 13, w * 130, 26, DOCV, DOCV, 3)
-        f.text(588 + w * 130, y, f"{w:.2f}", 16, "mono", True)
-    f.note(20, 278, "Black Mirror has 62 clicks against 940 but keeps a weight of 0.61, because the scale is logarithmic. That stops", color=INK)
-    f.note(20, 300, "one runaway hit from flattening everything else.", color=INK)
+        f.rect(20, y - 14, 270, 28, WHITE, LINE, 5)
+        f.text(30, y, q, 15)
+        f.text(280, y, d, 15, "mono", True, anchor="end")
+    f.note(20, 240, "... and thousands more")
+    f.arrow(306, 134, 412, 134, INK, 3)
+    f.note(359, 116, "count", 15, "middle", INK)
+    for i, (q, d, n) in enumerate([("stranger things", "ST-001", 940), ("stranger things", "BM-001", 62), ("the office", "TO-001", 510)]):
+        y = 74 + i * 56
+        f.rect(430, y - 20, 350, 42, TINT[STORE], STORE, 6)
+        f.text(444, y, q, 16)
+        f.text(600, y, d, 16, "mono", True)
+        f.text(766, y, str(n), 18, "mono", True, anchor="end")
+    f.note(430, 240, "Pairs without recent clicks are removed.", color=INK)
 
 
 @fig("signals-boost", 340, "Text scores alone put Black Mirror first. Multiplying each score by one plus its click weight moves Stranger Things to the top and leaves unclicked shows unchanged.")
 def _(f):
-    rows = [("Black Mirror", 9.4, .15), ("Stranger Things", 8.9, 1.0), ("Westworld", 7.0, 0)]
+    rows = [("Black Mirror", 9.4, .605), ("Stranger Things", 8.9, 1.0), ("Westworld", 7.0, 0)]
     f.head(20, 30, "Text score")
     f.head(290, 30, "x (1 + weight)")
     f.head(500, 30, "Final order")
@@ -113,7 +101,7 @@ def _(f):
         f.rect(500, y - 3, t * 12, 22, INK, INK, 3)
         f.text(508 + t * 12, y + 8, f"{t:.1f}", 15, "mono", True)
     f.arrow(420, 130, 484, 130, INK, 3)
-    f.head(20, 262, "Why the 1 matters", BAD)
+    f.head(20, 262, "Why the 1 matters")
     f.note(20, 288, "The boost multiplies. Without the 1, every show that nobody has clicked yet is multiplied by zero, and", color=INK)
     f.note(20, 310, "new releases vanish from the results. (Scores are illustrative.)", color=INK)
 
@@ -139,26 +127,24 @@ def _(f):
     f.note(20, 328, "With several shards, each one reranks its own 200.")
 
 
-@fig("relatedness", 350, "Drama is the most frequent genre in the group but just as frequent everywhere. Supernatural is rarer in the group yet almost absent elsewhere, so it is the more characteristic genre.")
+@fig("relatedness", 290, "Share of shows by genre. Drama: 67 percent on Netflix and 63 percent overall, nearly the same. Crime: 42 percent on Netflix and 20 percent overall, about double.")
 def _(f):
+    from ch02_data import share
     f.head(20, 30, "How common is each genre?")
-    f.rect(330, 20, 18, 18, INK, INK, 3)
-    f.note(356, 30, "in the chosen group", color=INK)
-    f.rect(530, 20, 18, 18, WHITE, MUTED, 3)
-    f.note(556, 30, "in the whole catalog", color=INK)
-    rows = [("drama", 90, 88, "0.02", "frequent, but everywhere"), ("sci-fi", 75, 22, "0.55", "distinctive"), ("supernatural", 50, 4, "0.78", "most distinctive")]
-    f.text(620, 62, "relatedness", 15, color=MUTED)
-    for i, (g, a, b, r, why) in enumerate(rows):
-        y = 96 + i * 66
-        f.text(20, y, g, 16, bold=True)
-        f.rect(140, y - 20, a * 4.2, 18, INK, INK, 3)
-        f.text(148 + a * 4.2, y - 11, f"{a}%", 14, "mono")
-        f.rect(140, y + 2, b * 4.2, 18, WHITE, MUTED, 3)
-        f.text(148 + b * 4.2, y + 11, f"{b}%", 14, "mono", color=MUTED)
-        f.text(620, y - 10, r, 18, "mono", True, INK if i else MUTED)
-        f.note(620, y + 13, why)
-    f.note(20, 294, "Sorting by count puts drama first and tells you nothing. Sorting by relatedness ranks by the gap between", color=INK)
-    f.note(20, 316, "the two bars, which is what makes this group different. (Values are illustrative.)", color=INK)
+    f.rect(330, 21, 18, 18, INK, INK, 3)
+    f.note(356, 30, "on Netflix", color=INK)
+    f.rect(470, 21, 18, 18, WHITE, MUTED, 3)
+    f.note(496, 30, "in the whole catalog", color=INK)
+    for i, (g, why) in enumerate([("drama", "Most common, but common everywhere"), ("crime", "Twice as common here: characteristic")]):
+        y = 96 + i * 84
+        a, b = share(g)
+        f.text(20, y, g, 17, bold=True)
+        f.rect(110, y - 22, a * 380, 20, INK, INK, 3)
+        f.text(118 + a * 380, y - 12, f"{a:.0%}", 15, "mono", True)
+        f.rect(110, y + 2, b * 380, 20, WHITE, MUTED, 3)
+        f.text(118 + b * 380, y + 12, f"{b:.0%}", 15, "mono", color=MUTED)
+        f.note(480, y, why, color=INK)
+    f.note(20, 262, "Sorting by count puts drama first. Sorting by relatedness puts crime first.", color=INK)
 
 
 @fig("query-elevation", 300, "For the query the office, an editor's rule pins the US version first and the UK version second, above whatever the scores say.")

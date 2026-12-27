@@ -27,6 +27,7 @@ public final class BulkReindexer {
 
   private BulkReindexer() {}
 
+  // snippet:reindex
   public static long reindex(SolrClient client, String src, String dst) throws Exception {
     SolrQuery q =
         new SolrQuery("*:*").setRows(ROWS_PER_PAGE).addSort("id", SolrQuery.ORDER.asc);
@@ -76,6 +77,7 @@ public final class BulkReindexer {
       pool.awaitTermination(1, TimeUnit.MINUTES);
     }
   }
+  // end:reindex
 
   private static SolrInputDocument transform(SolrDocument src) {
     SolrInputDocument out = new SolrInputDocument();

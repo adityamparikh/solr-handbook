@@ -1,107 +1,84 @@
-# SolrCloud and Sharding
+# SolrCloud
 
-> **What this chapter covers and why it matters.** Solr 10 is the version where SolrCloud finally stopped sharing the spotlight: standalone mode still exists behind a `--user-managed` flag, but cloud is the default and the future. This chapter covers the architecture, ZooKeeper's role, sharding/replication, replica types, leader election, document routing, the Collections API, scaling, and Kubernetes deployment with the Apache Solr Operator.
+> **In this chapter.** Running Solr on more than one server: how data is split and copied, what happens when a server dies, and how to scale, deploy, secure and watch a cluster.
 >
-> **Prerequisites:** Chapter 2 (collections, schemas, configsets) and Chapter 3 (you should understand a distributed query before reading the distributed query *flow*).
+> **You need:** Chapter 2 for collections and Chapter 3 for how a query works.
 >
-> **You will learn:** Why SolrCloud needs ZooKeeper and what ZK actually stores; the differences between collections, shards, replicas, and cores; the three replica types (NRT, TLOG, PULL) and when to use each; how compositeId routing works (referenced in §3.9 Collapse); how leader election survives node failures; how to issue Collections API commands from SolrJ; how scatter-gather distributed queries actually work; and how to deploy a production cluster on Kubernetes with the Apache Solr Operator.
->
-> **What you should not skip:** §4.4 (replica types — the most consequential design decision in a SolrCloud cluster), §4.12 (Kubernetes deployment, including the honest assessment of the Operator's Solr 10 support), and §4.13 (security — Solr ships with none).
->
-> **Companion code:** the §4.13 security setup runs as a Testcontainers test — `security.json` uploaded to a live cluster, then 401/200/403 asserted for anonymous, authorized, and unauthorized-but-authenticated callers — in [`code/src/test/java/solrbook/indexing/SecurityIntegrationTest.java`](https://github.com/adityamparikh/solr-handbook/tree/main/code).
+> **Don't skip:** §4.4 on replica types, and §4.13 on security, because Solr starts with none.
 
-## 4.1 The Solr 10 cluster picture
+## 4.1 The cluster at a glance
 
-In Solr 10, *"bin/solr start now defaults to starting Solr in SolrCloud mode. Use the --user-managed switch to start in standalone (user-managed) mode instead"* (Major Changes in Solr 10). The community has been moving in this direction for years; the deprecation discussion on dev@solr.apache.org dates back to 2021.
-
-Solr 10 also upgraded its underlying engine: the Solr 10 News page states *"Powered by Apache Lucene 10.3, with numerous small and large improvements."* The cluster runtime is on **Jetty 12** and **Jakarta EE 10**, the metrics subsystem migrated to **OpenTelemetry** (replacing Dropwizard), and several long-deprecated modules — `jaegertracer-configurator`, `analytics`, `hadoop-auth` (including the Kerberos plugin), and `hdfs` — have been removed.
-
-> **Solr 9 differences — the platform shifted under your feet.** The big ones if you're upgrading from 9.x:
-> - **Java requirement.** Solr 10 server needs **Java 21**. Solr 9.x ran on Java 11+. (SolrJ on the client side still only needs Java 17 in 10.x.)
-> - **`bin/solr start` default.** In Solr 9, the default was standalone mode, and SolrCloud required `-c`. In Solr 10, the default is SolrCloud, and standalone requires `--user-managed`. Scripts written against 9 may need updating either way.
-> - **HTTP layer.** Jetty 12 (was 10) and Jakarta EE 10 (was `javax`). If you write custom plugins that touched servlet APIs, expect package renames (`javax.servlet.*` → `jakarta.servlet.*`).
-> - **Metrics.** Dropwizard → OpenTelemetry. Metric names changed from Dropwizard's dot-delimited style (e.g. `QUERY./select.requestTimes` with its percentile attributes) to snake_case OpenTelemetry names. Existing Prometheus dashboards will break.
-> - **`bin/solr delete`** no longer deletes a configset when you delete a collection — you must now explicitly pass `--delete-config`. In 9, a configset used by only one collection was deleted automatically.
-> - **Removed modules.** `jaegertracer-configurator`, `analytics`, `hadoop-auth` (Kerberos included), and `hdfs` — HDFS-backed index storage is gone entirely. If you used any of these, you need a replacement *before* you upgrade, not after.
->
-> The full consolidated 9→10 checklist — server, schema, SolrJ, and post-upgrade verification — is [Appendix A](../back-matter/appendix-upgrade-9-to-10.qmd).
+A SolrCloud cluster is a group of Solr servers, called nodes, plus **ZooKeeper**, a small service that keeps track of them. This is how Solr 10 runs by default. Moving from Solr 9? Appendix A lists what changed.
 
 ![A SolrCloud cluster. Data flows directly between the client and Solr nodes, and ZooKeeper holds only the map.](figures/04-solrcloud/solrcloud-topology){#fig-04-solrcloud-topology fig-alt="SolrJ sends requests straight to three Solr nodes. The nodes keep shared cluster state in a ZooKeeper ensemble, which never handles documents."}
 
 ## 4.2 What ZooKeeper stores
 
-For each collection ZooKeeper holds:
+ZooKeeper holds the map of the cluster and never sees a document:
 
-- **`/live_nodes/`** — ephemeral znode per running Solr node.
-- **`/collections/<name>/state.json`** — shard map, replica list, leader pointer, replica states.
-- **`/configs/<configset>/`** — the configset (schema, solrconfig.xml, etc.) shared by collections.
-- **`/overseer_elect/`** — election znodes for the Overseer.
-- **`/aliases.json`**, **`/clusterprops.json`** — cluster-wide metadata.
+- which nodes are alive
+- which shards and replicas each collection has, where they are, and which replica leads
+- the configsets
+- aliases and cluster-wide settings, including security
 
-Solr is otherwise stateless: a node restart rebuilds its in-memory view from ZooKeeper.
+The documents and transaction logs live on the Solr nodes, so back up both.
 
-> **Production tip — run ZK on dedicated nodes with SSDs.** ZK fsyncs every write. Co-locating ZK with Solr means GC pauses in Solr's JVM can starve ZK's election traffic and cause spurious leader churn.
-
-### Solr 10's optional Overseer-less mode
-
-The Solr 10 release notes describe SOLR-17877: *"The SolrCloud Overseer is disable-able, in lieu of a simpler distributed mode of cluster command and collection state processing."* You enable it with the `overseerEnabled` cluster property or the `SOLR_CLOUD_OVERSEER_ENABLED` env var. The release notes suggest the Overseer may be removed entirely in a future major release as part of simplifying SolrCloud. For new deployments on Solr 10, **stay with the Overseer for now** — distributed mode is fine but the migration path is one-way.
+> **Production tip: give ZooKeeper its own machines.** It writes to disk on every change and has to answer quickly. If it shares a server with Solr, a long pause in Solr can look like a failure and cause leaders to change for no reason. Run three or five of them.
 
 ## 4.3 Collections, shards, replicas
 
-- **Collection** — a logical index. Has a schema, a number of shards, a configset, a router.
-- **Shard** — a horizontal slice of the collection. A document belongs to exactly one shard.
-- **Replica** — a physical copy of a shard, hosted on some node. One replica per shard is the **leader**; the others are followers.
+- A **collection** is the whole index.
+- A **shard** is a slice of it. Every document is in exactly one.
+- A **replica** is a copy of a shard. One replica of each shard is the **leader** and takes the writes first.
 
-![Two shards spread over three nodes, with every shard copied to all of them.](figures/04-solrcloud/shard-replica-layout){#fig-04-shard-replica-layout fig-alt="Two shards each own half of the hash range. Copies of each shard sit on different nodes, so losing one node loses no data."}
+Keep the replicas of a shard on different nodes, so that losing one node loses no data.
 
-## 4.4 Replica types: NRT, TLOG, PULL
+## 4.4 Replica types
 
-The Solr reference guide defines them succinctly:
+Replicas can stay up to date in three ways.
 
-- **NRT (Near Real Time)** — *"maintains a transaction log and updates its index locally. Replicas of type NRT support NRT (soft commits) and RTG. Any NRT replica can become a leader."* Indexes everything locally at write time; soft commits make new docs visible within seconds.
-- **TLOG** — *"maintains a transaction log but only updates its index via replication."* The leader forwards docs to TLOG replicas, which **append them to their own transaction log** and **pull segment files from the leader**. They do *not* run the analyzer chain or build segments locally for incoming writes; that CPU cost is paid only by the leader. The tlog exists so a TLOG replica can become the leader if the current leader fails — replaying its transaction log to catch up and reconciling with its peers (the recovery path, including how peer sync differs from full replication, is detailed in §4.6).
-- **PULL** — *"does not maintain a transaction log and only updates its index via replication. This type is not eligible to become a leader."* Pure search replica. Cheapest replica type. Cannot become leader because it has no tlog to replay.
+| Type | Indexes documents itself | Can become leader | Best for |
+|---|---|---|---|
+| **NRT** | Yes | Yes | New documents visible within seconds |
+| **TLOG** | Only while it is the leader | Yes | Heavy indexing |
+| **PULL** | No | No | Cheap extra capacity for searches |
 
-| Replica type | Indexes from writes | Has tlog | Leader-eligible | Best for |
-|---|---|---|---|---|
-| NRT | yes (per-replica) | yes | yes | small clusters, near-real-time visibility |
-| TLOG | no — pulls segments; tlog tracks writes for failover | yes | yes | high indexing volume, save CPU on followers |
-| PULL | no — pulls segments only | no | no | scaling read throughput cheaply |
-
-: Comparison of the three SolrCloud replica types — NRT, TLOG, PULL — across local indexing, transaction log, leader eligibility, and the workload each one is best for. {#tbl-04-replica-types}
+: The three replica types. {#tbl-04-replica-types}
 
 ![What each replica type does with an incoming write. The difference is who pays for analysis.](figures/04-solrcloud/replica-types){#fig-04-replica-types fig-alt="NRT replicas analyze and index every document themselves. TLOG replicas keep a log and copy finished segments. PULL replicas only copy segments."}
 
-The header "Indexes locally" in the old version of this table was easy to misread: TLOG replicas *do* write to local disk (their tlog and the pulled segments), they just don't run the analyzer pipeline on incoming writes. That CPU saving is the whole point of the type.
+Two layouts cover most needs:
 
-Common production layouts:
+- **All NRT,** three per shard. Simple, and the right start for most people.
+- **Two or more TLOG, plus PULL** for more search traffic. Searches lag a little behind writes, and indexing costs far less.
 
-- **All-NRT (3 replicas/shard).** Simplest. Use when soft-commit visibility latency matters.
-- **TLOG leaders + PULL followers (1 TLOG + N PULL per shard).** Best for write-heavy, read-very-heavy workloads where seconds-of-staleness on followers is OK.
-- **NRT + PULL.** NRT for leader/indexing, PULL for additional query capacity. The reference guide's "combining replica types" guidance recommends exactly three layouts — all-NRT, all-TLOG, or TLOG+PULL — and cautions against mixing NRT with the replication-based types: when an NRT leader changes, the new leader's locally-built segments differ from what followers replicated, which can force expensive full-index recoveries. Prefer pure TLOG+PULL or pure NRT layouts.
+Don't mix NRT with the other two. NRT replicas build their own segments, so when an NRT leader is replaced, the replicas that copy from it may have to download the whole index again.
 
 ## 4.5 Document routing
 
-Solr 10 supports two routers:
+Solr decides where a document lives by hashing its `id`. Each shard owns a range of hash values. This is the `compositeId` router, the default.
 
-- **`compositeId`** (default) — a MurmurHash3 of the id is mapped onto per-shard **hash ranges**: each shard owns a slice of the 32-bit hash space, and the document goes to the shard whose range contains its hash. (Ranges, not modulo — that's what makes SPLITSHARD's range-splitting and prefix routing possible.) Prefix routing (`tenant1!doc-42`) hashes the prefix into the upper bits, co-locating a tenant on a known shard.
-- **`implicit`** — you specify the shard at index time. You're on your own for routing logic. Useful when each shard represents a time bucket or a tenant.
+You can influence it. In `STAR-WARS!TM-001`, the part before the `!` decides the first half of the hash and the rest decides the second half. Shows with the same prefix therefore end up close together, on the same shard. That is what collapsing needs (§3.9).
+
+There is also an `implicit` router, where you name the shard yourself.
 
 ![Composite ids in action. The prefix controls the upper half of the hash, and with it the shard.](figures/04-solrcloud/document-routing){#fig-04-document-routing fig-alt="A plain id is hashed whole, so related shows scatter. With a prefix, the first half of the hash comes from the prefix, so shows sharing it land together."}
 
-> **Production tip — pick a router up front and never change it.** Switching routers requires a full reindex into a new collection.
+> **Production tip: decide on prefixes before you index.** Changing them later means reindexing everything. Watch for one very large prefix, which can fill a shard on its own.
 
 ## 4.6 Leader election and recovery
 
 ![Leader election. The queue exists before the crash, so the successor is already decided.](figures/04-solrcloud/leader-election){#fig-04-leader-election fig-alt="Replicas queue for leadership before anything fails, each watching the one ahead. When the leader's session ends, the next in line is notified, syncs and takes over."}
 
-Leader election is a queue rather than a race. When a replica starts, it creates a *sequential ephemeral* znode under `/collections/shows/leader_elect/shard1/election`, and ZooKeeper numbers it. The lowest number leads, and every other replica watches the znode just ahead of its own. When the leader's session ends, its znode disappears and only the next in line is notified. That replica becomes leader after running a **peer sync** (compare tlog versions with peers; if too far behind, do a full **replication recovery** from the new leader).
+Nothing is decided in the moment. Replicas line up before anything fails, and each one watches the one ahead of it. When the leader disappears, the next in line compares notes with the others, catches up and takes over. This usually takes a few seconds, and writes to that shard wait in the meantime.
 
-The replica recovery state machine:
+When the failed node returns, its replicas have to catch up before they can serve searches:
 
-![The states of a replica after its node returns, and the two ways it can catch up.](figures/04-solrcloud/replica-recovery){#fig-04-replica-recovery fig-alt="A replica goes from down to recovering to active. A small gap is closed from a peer's log, and a large gap needs a full copy of the index."}
+![A returning replica, and the two ways it can catch up.](figures/04-solrcloud/replica-recovery){#fig-04-replica-recovery fig-alt="A replica goes from down to recovering to active. A small gap is closed from another replica's log, and a large gap needs a full copy of the index. After repeated failures it stops in the state recovery failed."}
 
-## 4.7 The Collections API in SolrJ
+`recovery_failed` means that Solr has given up. Find the cause, often a full disk, and then request recovery again or replace the replica.
+
+## 4.7 Managing collections from Java
 
 ```java
 import org.apache.solr.client.solrj.request.CollectionAdminRequest;
@@ -131,92 +108,59 @@ CollectionAdminRequest.deleteReplica("shows", "shard1", "core_node3").process(cl
 CollectionAdminRequest.deleteCollection("shows").process(client);
 ```
 
-In Solr 10, *"the bin/solr delete command no longer deletes a configset when you delete a collection. Previously if you deleted a collection, it would also delete its associated configset if it was the only user of it. Now you have to explicitly provide a --delete-config option."* This decouples configset lifecycle from collection lifecycle — a welcome change for shared configsets.
+Deleting a collection leaves its configset behind. Add `--delete-config` to the command-line version if you want it gone. All the commands are in the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/collection-management.html).
 
-## 4.8 ConfigSets
+## 4.8 Configsets
 
-A configset is a directory of `managed-schema.xml`, `solrconfig.xml`, `synonyms.txt`, stopword files, etc. In SolrCloud it lives in ZooKeeper under `/configs/<name>/`. You upload one with `bin/solr zk upconfig` or the Configset API and reference it at collection-create time.
+Keep configsets in git. Let your build upload them and then reload the collection:
 
 ```bash
-bin/solr zk upconfig -n shows_configset -d /path/to/local/configset -z zk-0:2181
+bin/solr zk upconfig -n shows_config -d ./configset -z zk-0:2181
+curl "http://solr-0:8983/solr/admin/collections?action=RELOAD&name=shows"
 ```
 
-> **Production tip — version your configsets in git, deploy them with a CI pipeline that calls `zk upconfig` and then `RELOAD COLLECTION`.** This gives you reviewable schema changes and atomic rollouts.
+You get reviewed schema changes and a history to go back to.
 
-## 4.9 Distributed query flow
+## 4.9 What happens to a search
 
 ![The two phases of a distributed query. Full documents are fetched only for the final page.](figures/04-solrcloud/distributed-query){#fig-04-distributed-query fig-alt="A two-phase distributed query. First every shard returns only ids and scores. The aggregator merges them, then fetches full documents just for the winners."}
 
-This **two-phase distributed search** is a Lucene/Solr classic: phase 1 gets IDs+scores from every shard, phase 2 pulls the full documents only for the global top-K. Faceting is similarly two-phased with refinement to fix counts at shard boundaries.
+The node that receives the search asks one replica of every shard for ids and scores, merges them, and then fetches the full documents for the winners only. Facet counts are added up the same way.
 
-> **Production tip — the receiving node is the aggregator.** Use `CloudSolrClient` so the client picks a node intelligently (it can prefer leaders for indexing or follow `shards.preference` for queries).
+Each shard scores with its own word statistics, so scores can differ slightly between shards. With documents spread evenly it rarely matters.
 
-## 4.10 Scaling: when to add shards vs. replicas
+## 4.10 More shards or more replicas?
 
-| Symptom | Add shards | Add replicas |
-|---|---|---|
-| Index too big for one node's disk / RAM | yes | no |
-| Indexing throughput is the bottleneck | yes | depends |
-| Query QPS is the bottleneck | no | yes |
-| Query latency is high at low QPS | yes (parallelism) | no |
-| Need higher availability | no | yes |
+| The problem | Add |
+|---|---|
+| The index no longer fits on one server | Shards |
+| Indexing is too slow | Shards |
+| Single searches are slow, even when it is quiet | Shards |
+| Too many searches at once | Replicas |
+| You need to survive a failure | Replicas |
 
-: Decision matrix for whether a given scaling symptom calls for adding shards, adding replicas, or both. {#tbl-04-scaling-decision}
+: What to add for each problem. {#tbl-04-scaling-decision}
 
 ![Shards divide the work of one query. Replicas let more queries run at the same time.](figures/04-solrcloud/scaling-shards-replicas){#fig-04-scaling-shards-replicas fig-alt="Adding shards splits the documents so each piece is smaller. Adding replicas copies them so more queries can run at once."}
 
-**Sharding has a cost**: every distributed query fans out to every shard. Below ~50–100M docs per shard, additional shards usually hurt latency more than they help. The sweet spot in 2026 is typically 50M–200M docs per shard.
+Shards aren't free, because every search has to visit all of them. Start with one. Split when tests with your own data show that a single shard is too slow or too large. Many collections with tens of millions of documents run happily on one shard.
 
-## 4.11 Replacement for the (removed) autoscaling framework
+## 4.11 Placing replicas
 
-In Solr 9.0 the entire autoscaling framework was removed (SOLR-14656): *"Autoscaling framework removed. This includes: Autoscaling, policy, triggers etc."* It was widely regarded as too complex and unreliable.
+Solr decides where new replicas go through a placement plugin. Use `AffinityPlacementFactory` to spread them across availability zones; the [reference guide](https://solr.apache.org/guide/solr/latest/configuration-guide/replica-placement-plugins.html) shows how. Solr doesn't add or remove servers. That is a job for Kubernetes or your own scripts.
 
-What replaces it in Solr 9+ and continues into Solr 10:
+## 4.12 Kubernetes
 
-1. **Replica Placement Plugins.** A pluggable API for *where to put a replica* on collection create / replica add. Stock implementations:
-   - `AffinityPlacementFactory` — respects availability zones, replica types, disk usage; the placement plugin to reach for in production (Solr's out-of-the-box default when no plugin is configured is the simpler `SimplePlacementFactory`). Its default `minimalFreeDiskGB` is 5, lowered from the original 20 in Solr 9.4 (SOLR-16915); the example below raises it back to 20.
-   - `MinimizeCoresPlacementFactory` — pure load balancing.
-   - `RandomPlacementFactory` — testing.
-2. **Node Roles.** A node can have role `overseer`, `data`, and/or (since Solr 9.3) `coordinator` — letting you dedicate nodes to cluster coordination, indexing/serving, or distributed-query aggregation.
-3. **External orchestration.** True auto-scaling (adding/removing nodes in response to load) is now an *operational* concern, not a Solr-internal one. On Kubernetes the Solr Operator (§4.12) plus HPA handles this. On VMs you script it.
-
-Configure `AffinityPlacementFactory` once per cluster:
-
-```bash
-curl -X POST -H 'Content-Type: application/json' \
-    'http://solr-0:8983/api/cluster/plugin' \
-    --data '{
-      "add": {
-        "name": ".placement-plugin",
-        "class": "org.apache.solr.cluster.placement.plugins.AffinityPlacementFactory",
-        "config": {
-          "minimalFreeDiskGB": 20,
-          "prioritizedFreeDiskGB": 100
-        }
-      }
-    }'
-```
-
-Then set the `availability_zone` and `replica_type` system properties on each Solr node (`-Davailability_zone=us-east-1a -Dreplica_type=tlog`) and the placement plugin honors them.
-
-## 4.12 Kubernetes with the Apache Solr Operator
-
-The **Apache Solr Operator** is the canonical way to run SolrCloud on Kubernetes. Per the Apache Solr homepage (solr.apache.org), the latest GA is *"Apache Solr Operator™ v0.9.1 available (25.Mar)"* — released March 25, 2025.
-
-⚠️ **Solr 10 compatibility caveat.** As of May 2026, **no v0.10.x release with explicit Solr 10 support has been published**. A `v0.10.0-prerelease` exists on the `main` branch (referenced in upgrade docs), and GitHub issue #821 (March 16, 2026) explicitly asks for clarification on whether v0.9.1 supports Solr 10. The official compatibility matrix still lists "Solr 9.4+". Running Solr 10 images under operator v0.9.1 is unsupported/experimental. For production: either pin Solr 9.10.x until operator v0.10.0 GA lands, or accept the experimental status and test thoroughly.
-
-### Install (current released v0.9.1)
+The **Apache Solr Operator** runs SolrCloud on Kubernetes. Solr 10 needs operator **v0.10.0** or later; the 0.9 line supports only Solr 9. Check the [version table](https://solr.apache.org/operator/) before you upgrade either one.
 
 ```bash
 helm repo add apache-solr https://solr.apache.org/charts
 helm repo update
-kubectl create -f https://solr.apache.org/operator/downloads/crds/v0.9.1/all-with-dependencies.yaml
-helm install solr-operator apache-solr/solr-operator --version 0.9.1
+kubectl create -f https://solr.apache.org/operator/downloads/crds/v0.10.0/all-with-dependencies.yaml
+helm install solr-operator apache-solr/solr-operator --version 0.10.0
 ```
 
-### Production SolrCloud CR
-
-The CRD is still `apiVersion: solr.apache.org/v1beta1` — beta-versioned, per the operator README: *"The API Version is still beta (v1beta1), and minor versions can have backwards-incompatible API changes. However, the Solr Operator will always have upgrade paths that are backwards-compatible."*
+You describe the cluster you want, and the operator creates it and keeps it that way:
 
 ```yaml
 apiVersion: solr.apache.org/v1beta1
@@ -228,20 +172,16 @@ spec:
   replicas: 3
   solrImage:
     repository: solr
-    tag: "10.0.0"          # experimental under v0.9.1 - see caveat above
-    pullPolicy: IfNotPresent
-
-  # JVM
+    tag: "10.1.0"
   solrJavaMem: "-Xms4g -Xmx4g"
-  solrOpts:   "-XX:+UseG1GC -XX:MaxGCPauseMillis=200"
 
-  # External (provided) ZK ensemble - recommended for production
+  # Your own ZooKeeper, managed separately
   zookeeperRef:
     connectionInfo:
       externalConnectionString: "zk-0.zk-hs.zk.svc:2181,zk-1.zk-hs.zk.svc:2181,zk-2.zk-hs.zk.svc:2181"
       chroot: "/prod-solr"
 
-  # Persistent storage per pod
+  # A disk for each pod
   dataStorage:
     persistent:
       reclaimPolicy: Retain
@@ -253,54 +193,25 @@ spec:
             requests:
               storage: "100Gi"
 
-  customSolrKubeOptions:
-    podOptions:
-      resources:
-        requests: { cpu: "2", memory: "6Gi" }
-        limits:   { cpu: "4", memory: "8Gi" }
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchExpressions:
-                  - key: solr-cloud
-                    operator: In
-                    values: ["prod-solr"]
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchExpressions:
-                    - key: solr-cloud
-                      operator: In
-                      values: ["prod-solr"]
-                topologyKey: topology.kubernetes.io/zone
-
-  solrAddressability:
-    podPort: 8983
-    commonServicePort: 80
 ```
 
-The Apache Solr Operator GKE walkthrough recommends, for production deployments, defining the `ZookeeperCluster` outside the SolrCloud CR and pointing to it via `spec.zookeeperRef.connectionInfo`. The pod anti-affinity above spreads pods across nodes (required) and prefers spreading them across zones (preferred). Pods carry the `solr-cloud=<name>` label automatically.
+Production needs more: resource limits, and rules that keep pods on different machines and in different zones. The complete file is [`code/k8s/solrcloud.yaml`](https://github.com/adityamparikh/solr-handbook/blob/main/code/k8s/solrcloud.yaml).
 
 ![What the Solr Operator builds from one `SolrCloud` resource.](figures/04-solrcloud/k8s-operator-topology){#fig-04-k8s-operator-topology fig-alt="You apply a SolrCloud resource. The operator watches it and creates a StatefulSet of Solr pods with their own disks, a headless service, and links to ZooKeeper."}
 
-The operator handles: StatefulSet creation, headless service, PVC templates, rolling restarts on config change, TLS cert mounting, optional Prometheus exporter sidecar, and (in newer versions) managed scale up/scale down with replica balancing on Solr 9.3+.
+The operator restarts pods one at a time when the configuration changes, and it can move replicas when you add or remove pods.
 
 ## 4.13 Securing the cluster
 
-Everything so far assumed a trusted network. Out of the box, Solr has **no authentication, no authorization, and no TLS** — anyone who can reach port 8983 can read every document, delete every collection, and edit every config. Solr's CVE history is mostly stories about clusters that should never have been reachable in the first place. Treat the following as the floor for any deployment that holds non-public data.
+Out of the box, Solr has **no passwords, no permissions and no encryption**. Anyone who can reach port 8983 can read every document and delete every collection.
 
 ![The four gates between a caller and your data. This section closes them one at a time.](figures/04-solrcloud/security-layers){#fig-04-security-layers fig-alt="A request passes four gates: network, TLS, authentication and authorization. Each stops a different attacker, and authorization lets unmatched requests through by default."}
 
-### Rule zero: network posture
+**First, the network.** Solr is a backend. Only your application servers should reach it, never the internet. Everything below comes on top of that, not instead of it.
 
-Solr is a backend. It belongs behind a firewall, reachable only by your application servers and (for the admin UI) your operators' bastion or VPN — never the public internet. The reference guide does not hedge: *"No Solr API, including the Admin UI, is designed to be exposed to non-trusted parties."* Authentication is the second layer, not a substitute for this one. Solr helps by binding only to the loopback interface unless you widen it with `SOLR_HOST_BIND` (same for embedded ZooKeeper via `SOLR_ZOOKEEPER_EMBEDDED_HOST`) — a default worth preserving as long as you can. The admin UI itself is a development tool: front it with an authenticating reverse proxy in production, or turn it off with `SOLR_UI_ENABLED=false` in `solr.in.sh` (§2.0).
+### Passwords and permissions
 
-### `security.json`: authentication + authorization in one file
-
-Solr's whole security configuration lives in a single document, `security.json`, stored in ZooKeeper. The canonical starter — Basic authentication plus rule-based authorization — looks like this (this is the reference guide's own example, with the documented `solr`/`SolrRocks` bootstrap user):
+Both live in one file, `security.json`. This one creates the user `solr` with the password `SolrRocks`, from the reference guide, so change it at once:
 
 ```json
 {
@@ -324,26 +235,24 @@ Solr's whole security configuration lives in a single document, `security.json`,
 }
 ```
 
-The pieces worth understanding rather than copying:
+Four things to know:
 
-- **`blockUnknown: true`** rejects every unauthenticated request. **Always write it explicitly — do not rely on the default.** The reference guide has documented the default as `true` since Solr 9.0, but Solr's own [security advisory of 19 May 2026](https://solr.apache.org/security-news.html) records that for the **JWT Authentication Plugin** the *code* default has always been `false`, in every release from 9.0.0 through 9.10.1 and in 10.0.0: *"The Reference Guide has documented this as defaulting to `true` since Solr 9.0, but the code default has always been `false`."* Clusters that omitted the setting were silently accepting anonymous requests. Solr 9.11 and 10.1 change the code default to `true`; until then, the mitigation is one line of `security.json`. Setting it to `false` deliberately is a separate trap: any request not explicitly matched by a permission becomes anonymous-accessible.
-- **Password encoding** is `base64(sha256(sha256(salt+password)))` followed by `base64(salt)`, space-separated. You rarely compute this by hand — bootstrap with the documented example user, then manage real users through the API below, which hashes server-side.
-- **`forwardCredentials: false`** lets Solr's internal PKI authentication handle node-to-node requests instead of forwarding the user's Basic header. Set it explicitly, as with `blockUnknown` — an undocumented default is a default you shouldn't be relying on.
-- **Permissions are evaluated top-down, and the catch-all rule is permissive:** an authenticated request that matches *no* permission is **allowed**. That's why the example pins `update` to the `admin` role — without it, any authenticated user could write. If you want default-deny for authenticated users too, add `{"name": "all", "role": "admin"}` as the *last* permission. The predefined permission names (`read`, `update`, `security-edit`, `schema-edit`, `config-edit`, `collection-admin-edit`, `metrics-read`, `health`, …) are in the [Rule-Based Authorization reference](https://solr.apache.org/guide/solr/latest/deployment-guide/rule-based-authorization-plugin.html).
+- **`blockUnknown: true`** turns away anyone without a password. Always write it out. Until 10.1, the JWT plugin let anonymous requests in when it was missing.
+- **`forwardCredentials: false`** keeps user passwords from being passed around inside the cluster.
+- **Rules are read from top to bottom, and a request that matches none is allowed.** Without the `update` rule, any user could write. To deny by default, end the list with `{"name": "all", "role": "admin"}`.
+- **`security.json` is only as safe as ZooKeeper.** Anyone who can write to ZooKeeper can replace it, so restrict access there too.
 
-> **Patch level is part of your security posture.** Two moderate-severity CVEs published in 2026 land squarely on the configuration above: **CVE-2026-22022**, an unauthorized bypass of certain *predefined permission* rules in the `RuleBasedAuthorizationPlugin` — i.e. exactly the `{"name": "read", "role": [...]}` style rules this section recommends — and **CVE-2026-22444**, insufficient file-access checking in standalone core-creation requests. Both are fixed in Solr 9.10.1. Check [solr.apache.org/security-news.html](https://solr.apache.org/security-news.html) before you pin a version, and treat "we're on the latest patch release" as part of the same checklist as `blockUnknown`. A permission model is only as good as the code enforcing it.
+> **Production tip: stay on the latest patch release.** Solr 9.11.0 and 10.1.0 fix three security holes that affect exactly this setup, including one in the permission rules ([CVE-2026-48963](https://solr.apache.org/security-news.html)). Follow the [security page](https://solr.apache.org/security-news.html).
 
-### Deploying and changing it
+### Turning it on
 
-Upload once to ZooKeeper and the cluster picks it up live — no restart:
+Upload the file, and the running cluster picks it up:
 
 ```bash
-bin/solr zk cp file:./security.json zk:/security.json -z localhost:2181
+bin/solr zk cp file:./security.json zk:/security.json -z zk-0:2181
 ```
 
-Both operands are scheme-qualified — `file:` for the local path, `zk:` with a **leading slash** for the ZooKeeper path. Omitting either is the usual reason a "successful" upload lands nowhere useful.
-
-After that, **edit through the APIs, not the file**. The Authentication and Authorization APIs hash passwords for you and update the live configuration atomically:
+From then on, use the API, which hashes passwords for you:
 
 ```bash
 # Add or update a user (as an admin):
@@ -358,59 +267,49 @@ curl -u solr:SolrRocks -H 'Content-type:application/json' \
        "set-permission": {"name": "read", "role": ["readers", "admin"]}}'
 ```
 
-Two caveats from the reference guide: if you do hand-edit the file in ZooKeeper, strip the trailing version marker (`{"v":138}`) or the update won't propagate; and while *settings* reload live, **changing the plugin class itself requires a JVM restart**.
-
-### The client side: SolrJ
-
-Cluster-wide credentials go on the HTTP client builder; one-off credentials go on the request:
+### From Java
 
 ```java
 SolrClient solr = new HttpJettySolrClient.Builder(baseUrl)
     .withBasicAuthCredentials("svc-search", password)   // every request
     .build();
 
-new SolrQuery("*:*")                                     // or per request:
-    .setBasicAuthCredentials("auditor", auditorPassword);
+// or for a single request:
+QueryRequest audit = new QueryRequest(new SolrQuery("*:*"));
+audit.setBasicAuthCredentials("auditor", auditorPassword);
+audit.process(solr, "shows");
 ```
 
-Keep service accounts per application (one for the indexer with `update`, one for the search API with `read`) so a leaked credential has a bounded blast radius.
+Give each application its own user with only the rights it needs.
 
-### TLS, ZooKeeper ACLs, and SSO
+### Encryption and single sign-on
 
-- **TLS** is driven by environment variables in `solr.in.sh`: `SOLR_SSL_ENABLED=true`, `SOLR_SSL_KEY_STORE`/`SOLR_SSL_KEY_STORE_PASSWORD`, `SOLR_SSL_TRUST_STORE`, plus `SOLR_SSL_NEED_CLIENT_AUTH` for mutual TLS and `SOLR_SSL_CLIENT_HOSTNAME_VERIFICATION` for strictness. Basic auth sends credentials in plain text — *"it's recommended to use SSL for communication when Basic authentication is enabled"* is the reference guide's polite way of saying "always."
-- **ZooKeeper ACLs.** `security.json` lives in ZooKeeper — if ZK is open, your security config is writable by anyone who can reach port 2181, and everything above is theatre. Lock the znodes down per the [ZooKeeper Access Control](https://solr.apache.org/guide/solr/latest/deployment-guide/zookeeper-access-control.html) page whenever a security plugin is in use.
-- **JWT / OIDC.** For SSO against Keycloak, Okta, Entra and friends, the `JWTAuthPlugin` (the `jwt-auth` module) validates IdP-issued bearer tokens instead of passwords — the same pattern the MCP server uses in §6.7.2. Certificate authentication is also available for service-to-service setups.
+Passwords travel in plain text unless you [turn on TLS](https://solr.apache.org/guide/solr/latest/deployment-guide/enabling-ssl.html). ZooKeeper has its own [access rules](https://solr.apache.org/guide/solr/latest/deployment-guide/zookeeper-access-control.html). To sign in through Okta, Entra or Keycloak, use the [JWT plugin](https://solr.apache.org/guide/solr/latest/deployment-guide/jwt-authentication-plugin.html).
 
-> **Production tip — test your authorization rules, not just your authentication.** The "unmatched requests are allowed" default means a missing permission fails *open* for authenticated users. The companion code's `SecurityIntegrationTest` enables Basic auth on a Testcontainers Solr and asserts all three outcomes — anonymous 401, authorized 200, and *authenticated-but-unauthorized 403* — which is exactly the regression test that catches a permission someone deleted "because it broke staging."
+> **Production tip: test what users may *not* do.** A missing rule lets people in without any error. The companion test checks all three answers: 401 without a password, 200 for the admin, and 403 for a known user who tries to write.
 
 ## 4.14 Monitoring
 
-Solr 10 *"migrated from Dropwizard metrics to OpenTelemetry (OTEL) for observability. This migration provides native Prometheus support, OTLP support, exemplar support for tracing correlation, and native attributes and labels on all metrics. All metrics have been migrated to snake-case metric names instead of dot-delimited format"* (Major Changes in Solr 10).
+Solr publishes its metrics at `/admin/metrics` in Prometheus format, ready for Grafana. Start with these:
 
-The `/admin/metrics` API now defaults to Prometheus exposition format. Pipe it into Prometheus + Grafana, or push OTLP to your tracing backend. Standard dashboards to build:
+- searches per second, and the slowest 1 percent
+- documents indexed per second
+- filter cache hit ratio
+- memory use and garbage collection pauses
+- replicas that aren't active
 
-- **QPS** per collection, p50/p95/p99 latency
-- **Indexing rate** and tlog size
-- **Cache** hit ratios (queryResultCache, filterCache, documentCache)
-- **GC pauses** and heap usage
-- **Replica state** (active/recovering/down)
-- **Circuit breaker** trips (CPU load average, memory)
+Metric names changed in Solr 10, so dashboards from Solr 9 need new queries. The old separate Prometheus exporter is gone. See the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/metrics-reporting.html).
 
 ## Exercises
 
-1. **Size a cluster.** A streaming-content catalog has 80M documents (~3 KB average), receives 200 indexing writes/sec at peak, and serves 5,000 queries/sec at peak with p95 latency target 200 ms. Specify: number of shards, replica types and counts per shard, node count, JVM heap per node, and disk per node. Justify each number using §4.4 and §4.10.
-2. **Choose replicas for a workload.** Three workloads: (a) a logging cluster ingesting 50K events/sec with hourly query traffic; (b) a product search bar serving 2,000 QPS with hourly bulk reindexes; (c) an internal admin search used by 50 employees. For each, choose between all-NRT, TLOG+PULL, or NRT+PULL, and explain the tradeoff you're making.
-3. **Trace a failover.** Walk through the leader-election sequence (§4.6) when the current leader of `shard1` of a 3-replica collection (1 NRT leader, 2 NRT followers) crashes. At each step, identify which ZooKeeper znode changes, which Solr node takes which action, and how long the collection is unavailable for writes.
-4. **Build the Kubernetes spec.** Adapt the SolrCloud CR in §4.12 for a 5-node cluster spread across 3 availability zones with 200 GB SSD per pod and a separate ZK ensemble. Add an Ingress for the Admin UI. Validate that your anti-affinity rules prevent two replicas of the same shard from landing on the same node.
+1. **Size a cluster.** 80 million documents of 3 KB, 200 writes and 5,000 searches per second. How many shards, which replicas, and how many nodes? What would you measure first?
+2. **Choose replica types** for (a) a store with a large import every hour and heavy search traffic, (b) a news site where stories must appear within seconds, and (c) an internal tool with 50 users.
+3. **Trace a failure.** The leader of `shard1` crashes. Who notices, who takes over, and what happens to writes in the meantime?
+4. **Close the gaps.** Someone deleted the `update` rule from `security.json`. Who can write now, and which test would have caught it?
 
 ## 4.15 Chapter summary
 
-- Solr 10 makes SolrCloud the default; standalone survives as `--user-managed`. Underlying engine: Lucene 10.3, Jetty 12, Java 21 server.
-- ZooKeeper holds cluster state and configsets; keep it on dedicated nodes. Overseer-less mode is opt-in in Solr 10 (likely default in 11).
-- Three replica types — NRT, TLOG, PULL — let you trade indexing latency vs. CPU and high-availability.
-- The Collections API in SolrJ is your control plane for creating, splitting, reloading collections.
-- The removed autoscaling framework is replaced by **Replica Placement Plugins** + external orchestration (Kubernetes Operator + HPA).
-- **Solr ships with no security at all.** Firewall first, then `security.json`; write `blockUnknown: true` and `forwardCredentials: false` out explicitly rather than trusting documented defaults (§4.13 — Solr's own May 2026 advisory is about exactly that gap), test *authorization* as well as authentication, and track [security-news](https://solr.apache.org/security-news.html) as part of your version-pinning decision.
-- Production Kubernetes deployment uses the **Apache Solr Operator** (current GA: v0.9.1; v0.10.x with first-class Solr 10 support is in development) with an externally-managed ZooKeeper ensemble, persistent storage, pod anti-affinity, and OpenTelemetry/Prometheus monitoring.
-
----
+- Shards split the data, and replicas copy it. Add shards for size and replicas for traffic and safety.
+- ZooKeeper holds the map, not the documents. Give it its own machines.
+- Use all NRT replicas, or TLOG with PULL. Don't mix the two.
+- Solr has no security until you add it. Start with the network, then passwords, then permissions, and test all three.
