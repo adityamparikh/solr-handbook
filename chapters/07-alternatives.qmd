@@ -32,7 +32,7 @@ All three engines are built on Lucene, so they share everything in Chapter 1. Th
 
 : The differences you will notice. {#tbl-07-architecture-diffs}
 
-The last row is why logs usually go elsewhere (§1.6). Solr's [time routed aliases](https://solr.apache.org/guide/solr/latest/deployment-guide/aliases.html#time-routed-aliases) can start a new collection every day and drop the oldest by themselves. What Solr lacks is cheaper storage for older data, and the ready-made dashboards, alerts and log shippers around it.
+The last row is why logs usually go elsewhere (§1.8). Solr's [time routed aliases](https://solr.apache.org/guide/solr/latest/deployment-guide/aliases.html#time-routed-aliases) can start a new collection every day and drop the oldest by themselves. What Solr lacks is cheaper storage for older data, and the ready-made dashboards, alerts and log shippers around it.
 
 ![What the engines share and where they differ. The bottom layer is the subject of Chapter 1.](figures/07-alternatives/same-engine){#fig-07-same-engine fig-alt="Solr, OpenSearch and Elasticsearch share Lucene underneath. They differ above it, in coordination, query language and tooling."}
 

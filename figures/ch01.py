@@ -8,6 +8,73 @@ CH = "01-why-solr"
 fig = lambda name, h, alt, w=800: figure(CH, name, w, h, alt)  # noqa: E731
 
 
+@fig("solr-layers", 440, "Three layers. Your application sends HTTP requests to the Solr server, which adds a schema, query parsers, facets, caches, an update log, security, and shards and replicas. Solr calls the Lucene library, which holds terms, postings, doc values, stored fields and vectors, and writes index files to disk.")
+def _(f):
+    f.box(20, 20, 560, 46, "Your application", None, 17, "sans", True)
+    f.arrow(300, 70, 300, 108, INK, 3)
+    f.note(316, 88, "HTTP request, JSON answer", color=INK)
+    f.rect(20, 112, 560, 128, TINT[INK], INK, 10, 2)
+    f.head(36, 134, "Solr, the server", size=18)
+    x, y = 36, 172
+    for t in ["schema", "query parsers", "facets", "caches", "update log", "security", "shards and replicas"]:
+        w = text_width(t, 15) + 18
+        if x + w > 566:
+            x, y = 36, y + 38
+        x = f.chip(x, y, t, font="sans") + 10
+    f.arrow(300, 244, 300, 282, INK, 3)
+    f.note(316, 262, "Java calls", color=INK)
+    f.rect(20, 286, 560, 88, WHITE, INK, 10, 2)
+    f.head(36, 308, "Lucene, the library", size=18)
+    f.text(222, 308, "builds the index, searches it, scores matches", 15)
+    x = 36
+    for t, c in (("terms", DICT), ("postings", POST), ("doc values", DOCV), ("stored fields", STORE), ("vectors", VEC)):
+        x = f.chip(x, 346, t, c, font="sans") + 10
+    f.arrow(300, 378, 300, 402, INK, 3)
+    f.text(300, 420, "index files on disk", 15, anchor="middle")
+    for y, a, b in ((43, "You write this.", ""), (176, "You run and", "configure this."), (330, "You rarely", "see this.")):
+        f.text(604, y - (10 if b else 0), a, 16, bold=True)
+        if b:
+            f.text(604, y + 12, b, 16, bold=True)
+
+
+@fig("lucene-fields", 400, "Five Lucene fields on the left and the structures they feed on the right. TextField and StringField feed terms and postings, and Store.YES also puts them in stored fields. SortedSetDocValuesField feeds doc values, IntPoint feeds the number tree and KnnFloatVectorField feeds the vector index.")
+def _(f):
+    f.head(20, 26, "What you add")
+    f.head(520, 26, "What Lucene builds")
+    rows = [("title", "Stranger Things", "TextField", 0), ("platforms", "Netflix", "StringField", 0), ("platforms", "Netflix", "SortedSetDocValuesField", 1),
+            ("release_year", "2016", "IntPoint", 2), ("embedding", "[0.12, ...]", "KnnFloatVectorField", 3)]
+    ty = [70, 215, 287.5, 360]
+    f.card(520, 43, 122, 54, "Terms", ["find it"], DICT)
+    f.card(658, 43, 122, 54, "Postings", ["which shows"], POST)
+    f.line(642, 70, 658, 70, INK, 2.5)
+    for j, (t, sub, c) in enumerate([ ("Doc values", "sort and count", DOCV), ("Number tree", "ranges", INK), ("Vector index", "similar meaning", VEC)]):
+        f.card(520, ty[j + 1] - 27, 260, 54, t, [sub], c)
+    f.card(520, 115.5, 260, 54, "Stored fields", ["return it"], STORE)
+    for i, (n, v, k, t) in enumerate(rows):
+        y = 70 + i * 72.5
+        f.rect(20, y - 27, 330, 54, WHITE, INK if n == "platforms" else LINE, 8, 2)
+        f.text(32, y - 11, k, 15, "mono", True)
+        f.text(32, y + 12, f"{n}: {v}", 15, color=MUTED)
+        c = [DICT, DOCV, INK, VEC][t]
+        f.arrow(354, y, 514, ty[t] + (10 if i == 1 else 0), c, 2.5)
+        if i < 2:
+            f.arrow(354, y + 8, 514, 134 + i * 14, STORE, 2.5)
+
+
+@fig("lucene-to-solr", 322, "Seven rows. Field classes correspond to schema flags, the analyzer to a field type, updateDocument to a request to the update handler, maybeRefreshBlocking to a soft commit, commit to a hard commit, and MUST and FILTER clauses to q and fq.")
+def _(f):
+    f.head(170, 26, "In Lucene, you write")
+    f.head(500, 26, "In Solr, you say")
+    rows = [("Choose fields", "new StringField(...)", 'type="string" indexed="true"'), ("Split text", "new EnglishAnalyzer()", 'type="text_en"'), ("Add a show", "updateDocument(...)", "POST /update"),
+            ("Make it visible", "maybeRefreshBlocking()", "soft commit"), ("Make it safe", "commit()", "hard commit"), ("Match and score", "Occur.MUST", "q=stranger things"), ("Match only", "Occur.FILTER", "fq=platforms:Netflix")]
+    for i, (job, a, b) in enumerate(rows):
+        y = 62 + i * 39
+        f.text(20, y, job, 16, bold=True)
+        f.box(170, y - 15, 270, 30, a, None, 15)
+        f.line(444, y, 496, y, LINE, 2.5)
+        f.box(500, y - 15, 280, 30, b, INK, 15, "sans" if "commit" in b else "mono")
+
+
 @fig("like-scan", 330, "A LIKE query with a leading wildcard has to read every row of a 50-million-row table to find one match.")
 def _(f):
     f.head(30, 34, "The query")

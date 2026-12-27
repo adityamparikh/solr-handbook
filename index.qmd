@@ -12,7 +12,7 @@ You write software for a living, and you have used HTTP, SQL and Java or Kotlin.
 
 ## The chapters
 
-1. **[Why Solr?](chapters/01-why-solr.qmd)** How an index works, and whether you need one.
+1. **[What is Solr, and why?](chapters/01-why-solr.qmd)** What Solr is, how an index works inside, and whether you need one.
 2. **[Indexing](chapters/02-indexing.qmd)** Schemas, loading data, updating it, and rebuilding without downtime.
 3. **[Search](chapters/03-search.qmd)** Queries, facets, search by meaning, autocomplete, and why some queries are slow.
 4. **[SolrCloud](chapters/04-solrcloud.qmd)** Running, scaling and securing a cluster.
@@ -51,7 +51,7 @@ cd solr-handbook/code
 ./gradlew integrationTest    # run against a real Solr 10.1 in Docker
 ```
 
-The Java for indexing, updating, reindexing, eDisMax, facets, collapsing, partial and exact matching, vector and hybrid search, signals and Learning to Rank is copied into the book from those files, and a check keeps the two the same. Configuration files, shell commands and the Java in Chapters 4 and 6 are not covered by the tests.
+The Java for the Lucene example, indexing, updating, reindexing, eDisMax, facets, collapsing, partial and exact matching, vector and hybrid search, signals and Learning to Rank is copied into the book from those files, and a check keeps the two the same. Configuration files, shell commands and the Java in Chapters 4 and 6 are not covered by the tests.
 
 ## Thanks
 

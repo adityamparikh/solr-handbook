@@ -3,6 +3,7 @@
 Runnable, tested Java code for the examples in the book. Everything here targets
 **Solr 10.1.0** and **SolrJ 10.1.0** on **Java 21**, and is verified against a real Solr
 in Docker via [Testcontainers](https://java.testcontainers.org/modules/solr/).
+The one exception is `LuceneShows`, which uses Lucene 10.4.0 directly and needs no Solr.
 
 ## Quick start
 
@@ -23,6 +24,7 @@ The integration tests pull the Docker Official Image `solr:10.1.0` on first run.
 
 | Package / class | Book section | What it shows |
 |---|---|---|
+| `solrbook.lucene.LuceneShows` | §1.5 | The same catalog in plain Lucene, without Solr |
 | `solrbook.indexing.Show`, `SeedCatalog` | §2.3 | The 30-show seed catalog every example draws from |
 | `solrbook.indexing.ShowsSchema` | §2.3 | The shows schema built with the Schema API (field types, copyFields, in-place-update fields, `DenseVectorField`) |
 | `solrbook.indexing.ShowIndexer` | §2.6 | Batched indexing and `ConcurrentUpdateJettySolrClient` fire-and-forget indexing |
@@ -47,8 +49,8 @@ The integration tests pull the Docker Official Image `solr:10.1.0` on first run.
 ## Tests
 
 - **Unit tests** (`./gradlew test`) — pure-JVM tests for the fusion/metric/expression
-  logic. `RrfTest` and `NdcgTest` check
-  against hand-computed values.
+  logic and the plain Lucene example. `RrfTest` and `NdcgTest` check against
+  hand-computed values, and `LuceneShowsTest` runs on an in-memory index.
 - **Integration tests** (`./gradlew integrationTest`, JUnit tag `integration`) — start a
   real Solr 10.1 in Docker (one shared container for the whole suite), build the schema via
   the Schema API, index the seed catalog, and exercise: eDisMax relevance, JSON facets,

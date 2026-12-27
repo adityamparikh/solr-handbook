@@ -6,7 +6,7 @@ Bold marks the main place where a topic is explained.
 
 - aliases, §2.9.3; time routed, §7.3
 - analyzers, **§2.4**; testing, §2.4
-- AND, OR, NOT, **§1.4.2**
+- AND, OR, NOT, **§1.6.2**
 - atomic updates, **§2.8.1**
 - autocomplete, **§3.11**
 
@@ -14,7 +14,7 @@ Bold marks the main place where a topic is explained.
 
 - blockUnknown, §4.13
 - blue/green reindex, **§2.9.3**
-- BM25, **§1.5**; settings, §3.5
+- BM25, **§1.7**; settings, §3.5
 - boost, §3.2; from clicks, §5.3; from fields, §3.5
 
 ### C {.unlisted}
@@ -23,7 +23,7 @@ Bold marks the main place where a topic is explained.
 - clicks, see *signals*
 - collapse and expand, **§3.9**
 - collections, **§2.1**; managing from Java, §4.7
-- commits, **§2.10**
+- commits, **§2.10**; in Lucene, §1.5
 - configsets, §2.1, **§4.8**
 - copyField, **§2.5**; and atomic updates, §2.8.1
 - core, §2.1
@@ -34,15 +34,15 @@ Bold marks the main place where a topic is explained.
 
 - debugging a query, **§3.10**; slow queries, §3.13
 - deep paging, **§3.1**, §3.13
-- deletes, §1.3
-- doc values, **§1.3**; when to turn on, §2.3
+- deletes, §1.4
+- doc values, **§1.4**; when to turn on, §2.3
 - document, what one should be, **§2.2**
 - dynamicField, §2.5
 
 ### E {.unlisted}
 
 - eDisMax, **§3.2**
-- Elasticsearch, **Chapter 7**; for logs, §1.6
+- Elasticsearch, **Chapter 7**; for logs, §1.8
 - elevation, **§5.6**
 - embeddings, **§3.6**; who should make them, §3.6
 - escaping user input, **§3.2**, §3.12
@@ -54,8 +54,8 @@ Bold marks the main place where a topic is explained.
 
 - facets, **§3.3**
 - filter queries (fq), **§3.1**; with vectors, §3.6
-- function queries, §1.4.8, §3.5
-- fuzzy search, **§1.4.6**
+- function queries, §1.6.8, §3.5
+- fuzzy search, **§1.6.6**
 
 ### H {.unlisted}
 
@@ -66,7 +66,7 @@ Bold marks the main place where a topic is explained.
 ### I {.unlisted}
 
 - in-place updates, **§2.8.2**
-- inverted index, **§1.2**
+- inverted index, **§1.3**
 
 ### J {.unlisted}
 
@@ -79,22 +79,23 @@ Bold marks the main place where a topic is explained.
 ### L {.unlisted}
 
 - leader election, **§4.6**
-- leading wildcard, **§1.4.5**, §3.13
+- leading wildcard, **§1.6.5**, §3.13
 - Learning to Rank, **§5.4**
 - licenses, §7.2
-- logs and metrics, where to keep them, **§1.6**, §7.3
+- logs and metrics, where to keep them, **§1.8**, §7.3
+- Lucene, **§1.5**; relation to Solr, §1.1
 
 ### M {.unlisted}
 
 - MCP, **Chapter 6**; security, §6.7; tool design, §6.10
-- merging, §1.3, §2.11
+- merging, §1.4, §2.11
 - minExactCount, §3.13
 - mm (minimum should match), §3.2
 - monitoring, **§4.14**
 
 ### N {.unlisted}
 
-- n-grams, **§1.4.5**; edge, §3.11.2
+- n-grams, **§1.6.5**; edge, §3.11.2
 - NDCG, **§5.1**
 - nested documents, **§2.8.4**
 
@@ -109,10 +110,10 @@ Bold marks the main place where a topic is explained.
 - partial and exact match together, **§3.12**
 - partial updates, **§2.8**
 - permissions, §4.13
-- phrase search, **§1.4.3**
-- Postgres full-text search, **§1.7**
-- postings, **§1.2**, §1.3
-- prefix search, **§1.4.4**
+- phrase search, **§1.6.3**
+- Postgres full-text search, **§1.9**
+- postings, **§1.3**, §1.4
+- prefix search, **§1.6.4**
 
 ### Q {.unlisted}
 
@@ -120,7 +121,7 @@ Bold marks the main place where a topic is explained.
 
 ### R {.unlisted}
 
-- range queries, **§1.4.7**
+- range queries, **§1.6.7**
 - Reciprocal Rank Fusion, **§3.6**
 - recovery, §4.6
 - reindexing, **§2.9**; with changes still arriving, §2.9.3
@@ -128,7 +129,7 @@ Bold marks the main place where a topic is explained.
 - relevance, **Chapter 5**
 - replicas, §2.1, §4.3; types, **§4.4**; or shards, §4.10
 - rerank, by vector, §3.6; by model, §5.4
-- ReversedWildcardFilter, **§1.4.5**
+- ReversedWildcardFilter, **§1.6.5**
 - routing, **§4.5**; and collapse, §3.9
 
 ### S {.unlisted}
@@ -136,20 +137,21 @@ Bold marks the main place where a topic is explained.
 - schema, **§2.2**, §2.3
 - security, **§4.13**
 - seed catalog, **§2.3**
-- segments, **§1.3**
+- segments, **§1.4**
 - shards, §2.1, §4.3; how many, **§4.10**
 - signals, **§5.2**, §5.3
+- Solr, what it is, **§1.1**
 - SolrJ, **§2.6**
 - spell checking, **§3.7**
-- stemming, **§1.2**, §2.4
-- stored fields, §1.3
+- stemming, **§1.3**, §2.4
+- stored fields, §1.4
 - streaming expressions, §5.2
 - suggester, **§3.11.1**
 - synonyms, §2.4, **§2.9.2**
 
 ### T {.unlisted}
 
-- term dictionary, **§1.2**, §1.3
+- term dictionary, **§1.3**, §1.4
 - Testcontainers, **§2.7**
 - text to vector inside Solr, §3.6
 - timeAllowed, §3.1; limits of, §3.13
@@ -165,7 +167,7 @@ Bold marks the main place where a topic is explained.
 
 ### W {.unlisted}
 
-- wildcards, **§1.4.5**; cost, §3.13
+- wildcards, **§1.6.5**; cost, §3.13
 
 ### Z {.unlisted}
 

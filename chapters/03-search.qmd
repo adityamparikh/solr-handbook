@@ -190,11 +190,11 @@ public static JsonQueryRequest platformAndYearFacets(String query) {
 
 ## 3.4 Other ways to match
 
-§1.4 covers phrases, prefixes, wildcards, ranges and fuzzy matching, and what each one costs. To combine partial and exact matching in one search box, see §3.12. For typos, use the spell checker (§3.7).
+§1.6 covers phrases, prefixes, wildcards, ranges and fuzzy matching, and what each one costs. To combine partial and exact matching in one search box, see §3.12. For typos, use the spell checker (§3.7).
 
 ## 3.5 Scoring
 
-Solr ranks text matches with **BM25**. It rewards rare words, gives less and less credit for repeats, and discounts long text (§1.5). You can adjust the last two for each field type:
+Solr ranks text matches with **BM25**. It rewards rare words, gives less and less credit for repeats, and discounts long text (§1.7). You can adjust the last two for each field type:
 
 ```xml
 <fieldType name="text_en" class="solr.TextField">
@@ -735,7 +735,7 @@ public static SolrQuery exactTitleQuery(String userInput) {
 }
 ```
 
-Add only the copies you need. The prefix field is the largest, because it stores several terms for each word. To match the middle of a word, such as `range` in *stranger*, you need full n-grams (§1.4.5), which are larger still.
+Add only the copies you need. The prefix field is the largest, because it stores several terms for each word. To match the middle of a word, such as `range` in *stranger*, you need full n-grams (§1.6.5), which are larger still.
 
 > **Production tip: check the order on your own titles.** The boosts work for these shows, but rare words and short titles can still lift a looser match. Test with a judgment list (§5.1). If one tier must always win, give it a flat score, as the exact tier has.
 
@@ -762,7 +762,7 @@ The term dictionary is sorted. For `stranger`, the first letters lead straight t
 
 - **`*qqq` finds nothing and still takes 58 ms.** You pay for the terms you test, not for the shows you find.
 - **Many distinct words make it worse.** Fields full of IDs, URLs or typos have huge dictionaries.
-- **Reversing the terms fixes it.** With `ReversedWildcardFilterFactory` (§1.4.5), `*ranger` becomes a prefix and takes 5 ms.
+- **Reversing the terms fixes it.** With `ReversedWildcardFilterFactory` (§1.6.5), `*ranger` becomes a prefix and takes 5 ms.
 
 A one-letter prefix is nearly as bad: `s*` has to walk every word that starts with *s*.
 
@@ -772,7 +772,7 @@ Is 73 ms a problem? It is 73 ms of one processor core. A single core can finish 
 
 | Query | Why it is slow | What to do instead |
 |---|---|---|
-| `title:*ranger` | Tests every term | Reversed field (§1.4.5) |
+| `title:*ranger` | Tests every term | Reversed field (§1.6.5) |
 | `title:s*` | Walks a long run of terms | Ask for two or three letters first |
 | `the OR a OR of …` | Reads very long lists | Raise `mm`; set `minExactCount` |
 | `"the crown"` on long text | Checks positions in every candidate | Index word pairs if such phrases are common |

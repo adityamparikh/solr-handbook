@@ -16,6 +16,7 @@ repositories {
 }
 
 val solrVersion = "10.1.0"
+val luceneVersion = "10.4.0" // the version inside Solr 10.1.0, for the plain Lucene example in §1.5
 val testcontainersVersion = "1.21.4"
 
 dependencies {
@@ -24,6 +25,9 @@ dependencies {
     // Jetty-based clients: HttpJettySolrClient, ConcurrentUpdateJettySolrClient,
     // and the transport CloudSolrClient prefers when Jetty is on the classpath.
     implementation("org.apache.solr:solr-solrj-jetty:$solrVersion")
+
+    implementation("org.apache.lucene:lucene-core:$luceneVersion")
+    implementation("org.apache.lucene:lucene-analysis-common:$luceneVersion")
 
     implementation("org.slf4j:slf4j-api:2.0.17")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")

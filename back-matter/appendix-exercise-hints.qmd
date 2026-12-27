@@ -7,6 +7,7 @@ Try the exercise first. Each hint points at the idea behind it, not at a complet
 1. **Posting list.** The sorted, unique words *are* the term dictionary. A word that appears in only one title tells you the most.
 2. **Cost.** Ask how many terms and how many postings each query reads. One of the six reads neither: it uses the number tree.
 3. **Pick the tool.** Two million rows with stemming is comfortable for Postgres. Fifty live counts next to every search are not, because that needs columns.
+4. **Schema to Lucene.** The type picks the Lucene class, and each flag adds a job: `indexed` to find, `docValues` to sort and count, `stored` to return. The missing class holds a column of numbers, and Lucene calls it `NumericDocValuesField`.
 
 ## Chapter 2
 

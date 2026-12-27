@@ -1,14 +1,43 @@
-# Why Solr?
+# What is Solr, and why?
 
-> **In this chapter.** Why a database index is the wrong tool for a search box, what an inverted index looks like, and which part of it each kind of query reads. It ends with a short set of questions for deciding whether you need Solr at all.
+> **In this chapter.** What Solr is, why a database index is the wrong tool for a search box, and what a search index looks like inside. It ends with a short set of questions for deciding whether you need Solr at all.
 >
-> **You need:** SQL and a rough idea of what a B-tree index does. No Solr experience.
+> **You need:** SQL, some Java, and a rough idea of what a B-tree index does. No Solr experience.
 >
-> **Don't skip:** §1.3, the five data structures. Every later chapter refers back to it.
+> **Don't skip:** §1.4, the five data structures. Every later chapter refers back to it. §1.5 shows the same ideas in Java, and you can come back to it later.
 
 ![The Apache Solr™ logo, a trademark of the Apache Software Foundation, shown to identify the software this book covers. The ASF does not endorse this book.](figures/01-why-solr/apache-solr-logo.png){#fig-01-solr-logo width=50% fig-align="center" fig-alt="The Apache Solr logo."}
 
-## 1.1 The naive approach: SQL `LIKE`
+## 1.1 What is Solr?
+
+Apache Solr is a **search server**. You run it next to your application, send it your data, and ask it questions over HTTP. It answers with the best matches first. Here is a question. (You will build this index in Chapter 2.)
+
+```bash
+curl -G http://localhost:8983/solr/shows/select \
+     --data-urlencode "q=stranger things" -d df=title \
+     -d fq=platforms:Netflix -d fl=title,release_year,rating
+```
+
+And here is the part of the answer that matters:
+
+```json
+"response": {
+  "numFound": 1,
+  "docs": [{ "title": "Stranger Things", "release_year": 2016, "rating": 8.7 }]
+}
+```
+
+`shows` is a **collection**, which plays the part a table plays in a database. `q` holds the user's words, `df` names the field to search, `fq` narrows the result, and `fl` picks the fields to return.
+
+Inside Solr is **Lucene**, a Java library that builds the index and searches it. Lucene does the hard part, but it is only a library. It has no server, no settings file, and no idea that a second machine exists. Solr wraps it in everything you need to run search as a service.
+
+![Your application talks to Solr, Solr calls Lucene, and Lucene owns the files. The colors in the Lucene box are explained in §1.4.](figures/01-why-solr/solr-layers){#fig-01-solr-layers fig-alt="Three layers. Your application sends HTTP requests to the Solr server, which adds a schema, query parsers, facets, caches, an update log, security, and shards and replicas. Solr calls the Lucene library, which holds terms, postings, doc values, stored fields and vectors, and writes index files to disk."}
+
+Solr is **not your database**. It has no transactions across documents, and changing how a field is indexed means loading the data again, usually into a new collection (§2.9). Keep the original data somewhere else, and treat Solr as a copy that you can rebuild.
+
+So why not simply search the database you already have? That is the next section.
+
+## 1.2 The naive approach: SQL `LIKE`
 
 Imagine a `shows` table with 50 million rows. A user types `stranger things` into your search bar. The naive query is:
 
@@ -35,7 +64,7 @@ This works for a demo and fails in production for four reasons:
 
 Production search engines solve all four problems with a different data structure: the **inverted index**.
 
-## 1.2 The inverted index, conceptually
+## 1.3 The inverted index, conceptually
 
 A B-tree maps **row → column value**. An inverted index maps **term → list of rows containing that term**.
 
@@ -79,7 +108,7 @@ world      1    3→(1,[3])
 
 ![The listing above as a picture, with one posting opened up to show what it stores and which feature needs it.](figures/01-why-solr/inverted-index){#fig-01-inverted-index fig-alt="The term dictionary points each term at a posting list. One posting is enlarged to show document id, term frequency and positions."}
 
-`df` is how many documents contain the term. `tf` is how often it appears in one document.
+`df` here is short for *document frequency*: how many documents contain the term. (It has nothing to do with the `df` parameter in §1.1.) `tf` is how often the term appears in one document.
 
 A search for two terms walks two of these lists at once. The shorter list proposes candidates, and the longer one jumps to each (@fig-01-leapfrog).
 
@@ -89,7 +118,7 @@ The rare word leads and the common list skips to it, so the search stays fast at
 
 Notice that `strange` and `stranger` became different terms. The stemmer cuts endings by rule, not by meaning: it takes the `-s` off `strangers`, and it takes `-er` off some words (`organizer` becomes `organ`) but not this one. Related words don't always meet at the same term, which is a common reason a search misses something obvious. §2.4 shows how to check.
 
-## 1.3 What's actually in a Lucene index
+## 1.4 What's actually in a Lucene index
 
 Finding documents is only part of the job. Solr also sorts, counts, matches phrases and returns fields, so Lucene keeps several structures side by side. You don't need to know how they are laid out on disk, but you do need to know **what is there and why**.
 
@@ -127,11 +156,121 @@ A document is "deleted" by flipping a bit in a per-segment **live-docs bitset**.
 
 Curious about the on-disk format? Start with the [Lucene file format documentation](https://lucene.apache.org/core/10_4_0/core/org/apache/lucene/codecs/lucene104/package-summary.html). For this book, knowing that the five structures exist and what each is for is enough.
 
-## 1.4 How each query type actually executes
+## 1.5 A look underneath: Lucene in Java
+
+You will rarely write Lucene code yourself, and you can skip to §1.6 without losing the thread. It is still worth ten minutes, because much of a Solr schema, and both kinds of commit, are names for what happens here. This section indexes and searches our shows without Solr. All of it is in one tested class, [`LuceneShows`](https://github.com/adityamparikh/solr-handbook/blob/main/code/src/main/java/solrbook/lucene/LuceneShows.java).
+
+### One value, several structures
+
+A Lucene document is a bag of fields, and each field class feeds particular structures: the five from §1.4, plus a tree of numbers for ranges (§1.6.7). Text first goes through an **analyzer**, which performs the steps from §1.3: splitting, lowercasing, dropping stop words and stemming. Here `analyzer` is Lucene's `EnglishAnalyzer`.
+
+To both filter on a platform and count by it, the value has to go in twice. (`KeywordField` does both in one line. Here are the two halves.)
+
+<!-- snippet: LuceneShows.java#fields -->
+```java
+static Document toDocument(Show show) {
+  Document doc = new Document();
+  // StringField: the whole value is one term.
+  // TextField: the analyzer splits the value into terms.
+  doc.add(new StringField("id", show.id(), Field.Store.YES));
+  doc.add(new TextField("title", show.title(), Field.Store.YES));
+
+  for (String platform : show.platforms()) {
+    // to filter and return
+    doc.add(new StringField("platforms", platform, Field.Store.YES));
+    // to count
+    doc.add(new SortedSetDocValuesField("platforms", new BytesRef(platform)));
+  }
+  doc.add(new IntPoint("release_year", show.releaseYear())); // for ranges
+  doc.add(
+      new KnnFloatVectorField(
+          "embedding", show.embedding(), VectorSimilarityFunction.COSINE));
+  return doc;
+}
+```
+
+![Where the fields of *Stranger Things* end up. One platform name goes to three places, because it has three jobs.](figures/01-why-solr/lucene-fields){#fig-01-lucene-fields fig-alt="Five Lucene fields on the left and the structures they feed on the right. TextField and StringField feed terms and postings, and Store.YES also puts them in stored fields. SortedSetDocValuesField feeds doc values, IntPoint feeds the number tree and KnnFloatVectorField feeds the vector index."}
+
+In Solr, the two `platforms` lines become one line of schema:
+
+```xml
+<field name="platforms" type="string" indexed="true" stored="true"
+       docValues="true" multiValued="true"/>
+```
+
+So `indexed`, `stored` and `docValues` answer one question: which structures should Solr build for this value? §2.3 helps you choose.
+
+### Searchable is not the same as safe
+
+Writing goes through one `IndexWriter`, called `writer` here. Searching goes through an `IndexSearcher`, which sees the index as it was when the searcher was opened. `searchers` is a `SearcherManager`: it hands out the current searcher, and swaps in a newer one when asked.
+
+<!-- snippet: LuceneShows.java#write -->
+```java
+/** Lucene has no primary key. "Update" deletes whatever has this id, then adds. */
+public void put(Show show) throws IOException {
+  writer.updateDocument(new Term("id", show.id()), toDocument(show));
+}
+
+/** New documents become searchable, but a crash would still lose them. */
+public void refresh() throws IOException {
+  searchers.maybeRefreshBlocking();
+}
+
+/** Everything written so far is safe on disk. */
+public void commit() throws IOException {
+  writer.commit();
+}
+```
+
+The last two methods do different jobs. `refresh()` lets searches see the new shows. `commit()` makes sure they survive a crash. Solr calls them a **soft commit** and a **hard commit** (§2.10). Sending `commit=true` does both. Solr also keeps a log of recent updates. If it crashes between the two, it replays the log when it starts again.
+
+### Asking a question
+
+A query is a tree of objects. This one takes the user's words, one platform and a range of years. The words go through the same analyzer that indexed the titles, so that both sides end up as the same terms. The platform does not: it has to match exactly.
+
+<!-- snippet: LuceneShows.java#search -->
+```java
+public List<String> search(
+    String userInput, String platform, int fromYear, int toYear) throws IOException {
+  Query words = new QueryBuilder(analyzer).createBooleanQuery("title", userInput);
+  if (words == null) {
+    return List.of(); // only stop words, such as "the"
+  }
+  Query query =
+      new BooleanQuery.Builder()
+          // decides the score
+          .add(words, Occur.MUST)
+          // yes or no, no effect on the score
+          .add(new TermQuery(new Term("platforms", platform)), Occur.FILTER)
+          .add(IntPoint.newRangeQuery("release_year", fromYear, toYear), Occur.FILTER)
+          .build();
+
+  IndexSearcher searcher = searchers.acquire();
+  try {
+    List<String> titles = new ArrayList<>();
+    for (ScoreDoc hit : searcher.search(query, 10).scoreDocs) {
+      titles.add(searcher.storedFields().document(hit.doc).get("title"));
+    }
+    return titles;
+  } finally {
+    searchers.release(searcher); // always, or old segments stay open
+  }
+}
+```
+
+`MUST` and `FILTER` are the difference between `q` and `fq` in the request from §1.1. A show has to match all three clauses, but only `MUST` affects the score. Inside the `MUST` clause one of the user's words is enough, and a show with more of them usually scores higher.
+
+![The same seven steps, written in Lucene and in Solr.](figures/01-why-solr/lucene-to-solr){#fig-01-lucene-to-solr fig-alt="Seven rows. Field classes correspond to schema flags, the analyzer to a field type, updateDocument to a request to the update handler, maybeRefreshBlocking to a soft commit, commit to a hard commit, and MUST and FILTER clauses to q and fq."}
+
+### When Lucene alone is enough
+
+Use Lucene directly when the search lives inside one Java program, the data fits on one machine, and you can rebuild the index whenever you like. Search in a desktop application is a good example. Once several applications need it, or it has to survive losing a server, you would end up building your own Solr. §1.8 compares Solr with the other choices.
+
+## 1.6 How each query type actually executes
 
 Each kind of query reads a different part of the segment. That is what makes some cheap and others expensive.
 
-### 1.4.1 Term query: `q=platforms:Netflix`
+### 1.6.1 Term query: `q=platforms:Netflix`
 
 The simplest case.
 
@@ -145,7 +284,7 @@ The simplest case.
 
 > **Production tip: normalize case at the source.** Clean up facet and filter values in your ingestion code before they reach Solr. A `copyField` can't do it for you, because it copies the raw value.
 
-### 1.4.2 Boolean query: AND, OR, NOT
+### 1.6.2 Boolean query: AND, OR, NOT
 
 ![The three boolean operators applied to the same two posting lists across ten shows.](figures/01-why-solr/boolean){#fig-01-boolean fig-alt="Ten shows, two terms: AND keeps documents in both lists, OR keeps documents in either, NOT removes the second list from the first."}
 
@@ -155,7 +294,7 @@ The simplest case.
 
 The order you write the clauses in doesn't matter. Lucene knows how long each list is and starts with the shortest.
 
-### 1.4.3 Phrase query: `q=title:"stranger things"`
+### 1.6.3 Phrase query: `q=title:"stranger things"`
 
 Now we need *positions*.
 
@@ -167,7 +306,7 @@ Now we need *positions*.
 
 **Cost:** the AND, plus reading positions for every candidate. Fields that never need phrases, such as `string` fields, don't store positions at all.
 
-### 1.4.4 Prefix query: `q=title:strang*`
+### 1.6.4 Prefix query: `q=title:strang*`
 
 Prefix queries leverage the fact that the term dictionary is **sorted**.
 
@@ -181,7 +320,7 @@ Wildcard terms are not stemmed, but the dictionary of a stemmed field holds stem
 
 **Cost:** depends on how many terms share the prefix. `strang*` might match 50 terms, `s*` might match 50,000.
 
-### 1.4.5 Wildcard query: `q=title:t?ings` and the leading-wildcard problem
+### 1.6.5 Wildcard query: `q=title:t?ings` and the leading-wildcard problem
 
 The cost of a wildcard depends on **what comes before it**:
 
@@ -189,7 +328,7 @@ The cost of a wildcard depends on **what comes before it**:
 - **Embedded, `t?ings`:** jump to `t`, then test every term that starts with `t`. Regular expressions work the same way.
 - **Leading, `*hings`:** there is nowhere to jump to, so every term in the dictionary is tested. This is the expensive one.
 
-![Wildcard cost is set by the characters before the wildcard. With none, every term in the dictionary has to be tested.](figures/01-why-solr/wildcard-cost){#fig-01-wildcard-cost fig-alt="How much of the dictionary each wildcard reads: a trailing wildcard about 50 terms, an embedded one about 5,000, a leading one all 10 million."}
+![Wildcard cost is set by the characters before the wildcard. With none, every term in the dictionary has to be tested.](figures/01-why-solr/wildcard-cost){#fig-01-wildcard-cost fig-alt="How much of the dictionary each wildcard reads: a trailing wildcard reads a few terms, an embedded one every word with the same first letter, a leading one everything."}
 
 §3.13 measures the difference and shows what to do about it.
 
@@ -266,7 +405,7 @@ Indexing `crown` now stores `cro`, `crow`, `crown`, `row`, `rown` and `own`. A s
 
 : Which schema pattern to reach for given the kind of wildcard, substring, or partial-match access you need. {#tbl-01-wildcard-approach}
 
-### 1.4.6 Fuzzy query: `q=title:thinngs~2`
+### 1.6.6 Fuzzy query: `q=title:thinngs~2`
 
 Fuzzy search accepts terms within one or two edits of what was typed: a letter added, removed or changed. Lucene uses the sorted dictionary to visit only the terms that could qualify.
 
@@ -274,7 +413,7 @@ Fuzzy search accepts terms within one or two edits of what was typed: a letter a
 
 **Cost:** short words with `~2` are close to a huge number of other words, so they are slow and match nonsense. Requiring the first letters to be right keeps it under control: `{!fuzzy f=title prefixLength=2}thinngs`. For typos in a search box, the spell checker (§3.7) is usually the better tool.
 
-### 1.4.7 Range query: `q=release_year:[2015 TO 2020]`
+### 1.6.7 Range query: `q=release_year:[2015 TO 2020]`
 
 Numbers and dates are not in the term dictionary. They live in their own tree, built for ranges, and Solr can accept or discard whole blocks of values with one comparison.
 
@@ -282,19 +421,19 @@ Numbers and dates are not in the term dictionary. They live in their own tree, b
 
 A range on a `string` field, such as `id:[A TO M]`, is different: it walks the dictionary like a prefix query. Store numbers and dates as `pint`, `pfloat` and `pdate`, not as strings.
 
-### 1.4.8 Function queries: `q={!func}recip(ms(NOW,added_at),...)`
+### 1.6.8 Function queries: `q={!func}recip(ms(NOW,added_at),...)`
 
 A function query computes a score from **doc values**, one document at a time. It doesn't find anything, because every document "matches", so use it to adjust scores (§3.5) and not as the search itself.
 
-### 1.4.9 Vector (KNN) query: `q={!knn f=embedding topK=20}[...]`
+### 1.6.9 Vector (KNN) query: `q={!knn f=embedding topK=20}[...]`
 
 Vector queries skip the inverted index and walk the **vector index** to find the nearest neighbors of a query vector. See §3.6.
 
-### 1.4.10 Summary: what each query type reads
+### 1.6.10 Summary: what each query type reads
 
 ![Which structure each query type reads. The large dots are the ones to worry about.](figures/01-why-solr/query-map){#fig-01-query-map fig-alt="A grid of query types against the structures they read. Large dots mark expensive reads: the dictionary for leading wildcards and fuzzy queries, and postings for broad OR queries."}
 
-## 1.5 BM25: why one result ranks above another
+## 1.7 BM25: why one result ranks above another
 
 BM25 is the formula Solr uses to score text matches. You don't need the formula. You need its three ideas:
 
@@ -306,7 +445,7 @@ BM25 is the formula Solr uses to score text matches. You don't need the formula.
 
 Two settings adjust the first and the third: `k1` for repeats and `b` for length. The defaults are good. §3.5 shows how to change them, and §5.1 how to tell whether that helped.
 
-## 1.6 Do you need Solr?
+## 1.8 Do you need Solr?
 
 ![Five questions to ask before choosing Solr.](figures/01-why-solr/engine-decision){#fig-01-engine-decision fig-alt="A ladder of questions. Transactions lead to a relational database, similarity search only to a vector database, small search inside Postgres to Postgres full-text search, and monitoring logs and metrics to OpenSearch or Elasticsearch. What remains is Solr, OpenSearch or Elasticsearch."}
 
@@ -314,7 +453,7 @@ If you reach the last box, all three engines can do the job. Choose Solr for its
 
 Why do logs and metrics go elsewhere? Solr can index them, but searching is the smaller part of that job. You also need agents that ship the data, storage that gets cheaper as data ages, and dashboards and alerts on top. OpenSearch and Elasticsearch come with all of that; with Solr you would build it. Searching records that happen to have timestamps, such as contracts or support tickets, is an ordinary search problem, and Solr is a good fit.
 
-## 1.7 A closer look at Postgres full-text search
+## 1.9 A closer look at Postgres full-text search
 
 Postgres has real full-text search, built on an inverted index of its own:
 
@@ -337,11 +476,13 @@ What you don't get is the rest of a search product: fast facet counts over many 
 ## Exercises
 
 1. **Build a posting list by hand.** Take three show titles. Write down their lower-cased words, the sorted term dictionary, and the posting lists with positions. Which terms would tell you most about what a user wants?
-2. **Predict the cost.** Rank these from cheapest to most expensive on 50 million shows, using §1.4: (a) `platforms:Netflix`, (b) `title:"stranger things"`, (c) `title:strang*`, (d) `title:*hings`, (e) `title:thinngs~2`, (f) `release_year:[2015 TO 2020]`.
+2. **Predict the cost.** Rank these from cheapest to most expensive on 50 million shows, using §1.6: (a) `platforms:Netflix`, (b) `title:"stranger things"`, (c) `title:strang*`, (d) `title:*hings`, (e) `title:thinngs~2`, (f) `release_year:[2015 TO 2020]`.
 3. **Pick the tool.** A team wants search over 2 million episodes already in Postgres, with stemming and boolean queries. Do they need Solr? What if they also need live counts by genre, platform, year and language next to every search?
+4. **From schema to Lucene.** Which structures does Lucene build for (a) a `string` field that is indexed and stored, without doc values, (b) a whole number that is indexed and has doc values, and (c) a text field that is indexed but not stored? Which classes from §1.5 would you use, and for which structure does §1.5 show no class that fits?
 
-## 1.8 Chapter summary
+## 1.10 Chapter summary
 
+- **Solr** is a search server. **Lucene** is the library inside it that builds and searches the index.
 - An **inverted index** maps each word to the documents that contain it. That is what makes ranked, language-aware search fast.
 - An index is made of immutable **segments**, and each one holds five structures: term dictionary, postings, doc values, stored fields and vectors.
 - Each kind of query reads different structures. Know which, and you can predict what it costs.

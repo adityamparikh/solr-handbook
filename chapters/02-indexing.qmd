@@ -2,7 +2,7 @@
 
 > **In this chapter.** Designing a schema, turning text into searchable terms, loading data from Java, updating it cheaply, and rebuilding an index without downtime. Most relevance and performance problems start here.
 >
-> **You need:** Chapter 1, especially the five data structures in §1.3.
+> **You need:** Chapter 1, especially the five data structures in §1.4.
 >
 > **Don't skip:** §2.8 on partial updates, which are often misunderstood, and §2.9 on reindexing.
 >
@@ -132,7 +132,7 @@ Decide this carefully. Changing it later means reindexing everything and rewriti
 
 ## 2.3 A concrete shows-catalog schema
 
-Here is the whole schema. The companion code builds the same fields through the Schema API, on top of Solr's default configset. If you use this file directly with the default `solrconfig.xml`, keep the `text_general` and `booleans` types and the `_text_` field from the default schema, because that file refers to them.
+Here is the whole schema. The companion code builds the same fields through the Schema API, on top of Solr's default configset. If you use this file directly with the default `solrconfig.xml`, also keep the `text_general`, `booleans`, `plongs`, `pdoubles` and `pdates` types and the `_text_` field from the default schema, because that file refers to them.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -181,6 +181,7 @@ Here is the whole schema. The companion code builds the same fields through the 
   <!-- Title for searching, plus an exact copy for sorting and facets (see copyField below).
        A copyField destination needs stored=false AND useDocValuesAsStored=false, or atomic
        updates (§2.8.1) would add the copied values twice. -->
+  <field name="title"           type="text_en" indexed="true"  stored="true"/>
   <field name="title_str"       type="string"  indexed="true"  stored="false" docValues="true"
                                 useDocValuesAsStored="false"/>
 
