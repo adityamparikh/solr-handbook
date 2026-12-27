@@ -51,6 +51,7 @@ solr-handbook/
 │   ├── src/main/java/solrbook/   # indexing, search, relevance examples from the book
 │   └── src/test/java/solrbook/   # unit tests + Testcontainers integration tests
 ├── tools/snippets.py        # copies tested code from code/ into the chapters
+├── tools/field_sizes.py    # measures the disk space of field copies (§3.12)
 └── _book/                   # build output (git-ignored)
 ```
 

@@ -1,7 +1,7 @@
 """Chapter 3 figures. Millisecond values in query-cost-measured are real measurements (section 3.13)."""
 import math
 
-from kit import BAD, DICT, DOCV, INK, LINE, MUTED, POST, STORE, TINT, VEC, WHITE, figure
+from kit import BAD, DICT, DOCV, INK, LINE, MUTED, POST, STORE, TINT, VEC, WHITE, figure, text_width
 
 fig = lambda name, h, alt, w=800: figure("03-search", name, w, h, alt)  # noqa: E731
 
@@ -372,6 +372,28 @@ def _(f):
         f.text(766, y + 38, why, 14, color=MUTED, anchor="end")
     f.note(20, 360, "A term query barely touches stage 1 and stays small in the rest. Every expensive query is expensive because", color=INK)
     f.note(20, 382, "it blows up at least one of these. Find which one and you know the fix.", color=INK)
+
+
+@fig("copies-cost", 440, "Bytes per title: stored original 15.9, stemmed text 10.6, words as typed 12.5, string for exact matching 15.5 plus 11.2 for doc values, words plus reversed words 23.5, reversed words only 12.1, prefixes 41.6, n-grams 73.4.")
+def _(f):
+    f.head(20, 28, "Bytes on disk for each title")
+    rows = [("Original, stored", "to display it", [(15.9, STORE)], 15.9), ("Stemmed text", "ordinary search", [(10.6, DICT)], 10.6), ("Words as typed", "exact words", [(12.5, DICT)], 12.5),
+            ("String", "exact title, sort, facet", [(15.5, DICT), (11.1, DOCV)], 26.6), ("Words and reversed", "leading wildcards too", [(23.5, DICT)], 23.5), ("Reversed only", "only leading wildcards", [(12.1, DICT)], 12.1),
+            ("Prefixes", "search as you type", [(41.6, DICT)], 41.6), ("N-grams, 3 to 6", "any part of a word", [(73.4, DICT)], 73.4)]
+    for i, (n, why, parts, tot) in enumerate(rows):
+        y = 66 + i * 42
+        f.text(20, y - 8, n, 15, bold=True)
+        f.note(20, y + 11, why, 14)
+        x = 210
+        for v, c in parts:
+            f.rect(x, y - 13, v * 7, 26, c, c, 2)
+            x += v * 7
+        f.text(x + 8, y, f"{tot:.1f}", 15, "mono", True)
+    x = 20
+    for t, c in (("terms and postings", DICT), ("doc values", DOCV), ("stored field", STORE)):
+        f.rect(x, 406, 16, 16, c, c, 2)
+        f.text(x + 24, 414, t, 15)
+        x += 24 + text_width(t, 15) + 30
 
 
 @fig("query-cost-measured", 400, "Measured times: exact term 4.9 milliseconds, prefix 6.0, reversed field 5.1, single-letter prefix 56.7, leading wildcard 72.8, and a leading wildcard that matches nothing 57.8.")

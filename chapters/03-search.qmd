@@ -741,6 +741,32 @@ Add only the copies you need. The prefix field is the largest, because it stores
 
 > **Production tip: check the order on your own titles.** The boosts work for these shows, but rare words and short titles can still lift a looser match. Test with a judgment list (§5.1). If one tier must always win, give it a flat score, as the exact tier has.
 
+### What the copies cost
+
+Each copy is a field of its own, with its own terms and postings, so each one takes space. We indexed the titles of 34,532 real films, one copy at a time, and measured the files (@fig-03-copies-cost).
+
+The copies simply add up. A title you can search and display takes 26 bytes. Add a `string` copy for exact matching and a reversed copy for leading wildcards, and it takes 76, almost three times as much. For a million titles like these, that is about 76 MB, which is rarely worth worrying about.
+
+![Disk space for each copy of a title, in bytes per film. The average title is 16 bytes long. Solr 10.1.0, one merged segment.](figures/03-search/copies-cost){#fig-03-copies-cost fig-alt="Bytes per title: stored original 15.9, stemmed text 10.6, words as typed 12.5, string for exact matching 15.5 plus 11.2 for doc values, words plus reversed words 23.5, reversed words only 12.1, prefixes 41.6, n-grams 73.4."}
+
+The sizes follow from the structures in §1.4:
+
+- **Text is cheap.** A word such as `night` is in the dictionary once, and all the titles that use it share the entry.
+- **A `string` shares almost nothing.** Nearly every title is a different term. With `docValues`, the whole title is then written a second time, in the column.
+- **Reversing nearly doubles a field,** because each word is indexed twice.
+- **Prefixes and n-grams grow fastest,** because each word becomes many terms.
+
+**Long text is where it hurts.** The descriptions of the same films average 319 bytes. The stemmed copy took 97 bytes each, the words with their reversed forms 241, prefixes 483, and n-grams 880, nearly three times the text itself.
+
+Four ways to save space:
+
+- **Don't store the copies.** `stored="false"` is enough, because the original field already has the text.
+- **Reverse only.** If you have a normal copy too, set `withOriginal="false"` on the reversed one. That halves it. Send it only searches that start with a wildcard, such as `title_rev:*anger`, because an ordinary word finds nothing there.
+- **Turn off `docValues`** on a `string` you only match on and never sort or facet by. Here that saves 11 of 27 bytes.
+- **Copy short fields only.** Titles and names, not descriptions.
+
+> **Production tip: measure your own fields.** The share of repeated words decides the result, so your numbers will differ. The script is [`tools/field_sizes.py`](https://github.com/adityamparikh/solr-handbook/blob/main/tools/field_sizes.py). Leave room for more than it reports, because a live index also holds deleted documents and needs free space to merge.
+
 ## 3.13 Why some queries are expensive
 
 Two queries can return exactly the same shows, and one can cost 15 times as much. This is an index of a million titles:
