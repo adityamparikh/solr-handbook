@@ -4,7 +4,7 @@
 >
 > **You need:** Chapter 2 for collections and Chapter 3 for how a query works.
 >
-> **Don't skip:** §4.4 on replica types, and §4.13 on security, because Solr starts with none.
+> **Don't skip:** §4.4 on replica types, §4.13 on security, because Solr starts with none, and §4.17 on backups, because replicas aren't one.
 
 ## 4.1 The cluster at a glance
 
@@ -21,7 +21,7 @@ ZooKeeper holds the map of the cluster and never sees a document:
 - the configsets
 - aliases and cluster-wide settings, including security
 
-The documents and transaction logs live on the Solr nodes, so back up both.
+The documents and transaction logs live on the Solr nodes, so back up both (§4.17).
 
 > **Production tip: give ZooKeeper its own machines.** It writes to disk on every change and has to answer quickly. If it shares a server with Solr, a long pause in Solr can look like a failure and cause leaders to change for no reason. Run three or five of them.
 
@@ -297,8 +297,90 @@ Solr publishes its metrics at `/admin/metrics` in Prometheus format, ready for G
 - filter cache hit ratio
 - memory use and garbage collection pauses
 - replicas that aren't active
+- requests refused with a 429 (§4.16)
 
 Metric names changed in Solr 10, so dashboards from Solr 9 need new queries. The old separate Prometheus exporter is gone. See the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/metrics-reporting.html).
+
+## 4.15 Memory
+
+Solr uses memory in two places, and giving more to one takes it from the other.
+
+- **The Java heap** holds Solr's caches, sorting, facet counts and documents on their way into the index. You set its size.
+- **The file cache** holds the index itself. Lucene doesn't load the index into the heap. It reads the files, and the operating system keeps the parts you use in whatever memory is free.
+
+![One server with 64 GB. The Java heap gets a fixed part, and everything left over speeds up the index.](figures/04-solrcloud/memory-split){#fig-04-memory-split fig-alt="A 64 GB server split into a 12 GB Java heap for caches, sorting, facet counts and indexing, and about 50 GB that the operating system uses to keep index files in memory."}
+
+That is why a bigger heap can make Solr *slower*. It pushes the index out of memory and back onto the disk. Heaps of 8 to 16 GB are common, even on much larger servers. The default is 512 MB, which is only enough to try things out:
+
+```bash
+SOLR_HEAP="12g"     # in solr.in.sh
+```
+
+**To find the right size,** run your real load and look at how much heap is still in use right after a garbage collection. Add 25 to 50 percent. If that is a lot, find out what fills it before you add more. The filter cache is a common answer. One cached filter takes up to one bit for each document in the replica. For 100 million documents that is 12.5 MB, and the default cache keeps 512 of them, which can reach 6 GB.
+
+**For the file cache,** the whole index doesn't have to fit, only the parts that searches keep using. If the disks are busy reading while people search, there is too little.
+
+> **Production tip: count both in Kubernetes.** The memory limit of a pod covers the heap *and* the file cache. A 12 GB heap in a 13 GB pod leaves almost nothing for the index. Turn off swap as well: a node that swaps is worse than one that is down. More is in the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/jvm-settings.html).
+
+## 4.16 When too many requests arrive
+
+One slow search is a nuisance. Hundreds at once use up the memory or the processor, and the node goes down. Its searches then move to the other nodes, which go down next. It is better to refuse some requests early.
+
+**1. Limit each request.** Cap `rows` and `start`, set `timeAllowed` (§3.1) and escape what users type (§3.2).
+
+**2. Turn on circuit breakers.** They refuse new requests with a **429** while the node is overloaded, and let them in again when it recovers. They are off by default:
+
+```bash
+# in solr.in.sh
+SOLR_CIRCUITBREAKER_QUERY_CPU=90    # percent, for searches
+SOLR_CIRCUITBREAKER_QUERY_MEM=85    # percent of the heap
+```
+
+There is an `UPDATE` version of each for indexing. We set a very low limit to try it: searches got a 429, and updates still went through. Add `SOLR_CIRCUITBREAKER_QUERY_CPU_WARNONLY=true` first. Solr then only writes to the log, and you can see how often it would have stepped in.
+
+**3. Make the client wait.** On a 429, wait a little longer after each try, and give up after a few. Retrying at once makes the overload worse.
+
+You can also stop a single search. Send it with `canCancel=true&queryUUID=report-7`, and cancel it later:
+
+```bash
+curl 'http://localhost:8983/solr/shows/tasks/cancel?queryUUID=report-7'
+```
+
+This works only when the collection has **more than one shard**. With a single shard, Solr 10.1 ignores `canCancel` without telling you, so rely on `timeAllowed` there. The reference guide has more on [circuit breakers](https://solr.apache.org/guide/solr/latest/deployment-guide/circuit-breakers.html), [rate limits](https://solr.apache.org/guide/solr/latest/deployment-guide/rate-limiters.html) and [tasks](https://solr.apache.org/guide/solr/latest/deployment-guide/task-management.html).
+
+## 4.17 Backups
+
+**Replicas are not a backup.** They protect you when a server dies. If someone deletes the wrong documents, every replica deletes them too, within seconds.
+
+You have two ways back: index everything again from the original source (§2.9), or restore a copy. Work out how long reindexing takes. If that is too long to be without search, make backups.
+
+![Each night adds a backup point. A restore creates a new collection, and the alias moves when you have checked it.](figures/04-solrcloud/backup-restore){#fig-04-backup-restore fig-alt="The shows collection is backed up every night to shared storage, and only new files are copied. A restore creates a new collection called shows_restored, and the alias then moves to it."}
+
+```bash
+curl -G http://localhost:8983/solr/admin/collections -d action=BACKUP \
+     -d name=nightly -d collection=shows_v1 -d location=/backups/shows \
+     -d maxNumBackupPoints=7
+```
+
+Run it every night with the same `name` and `location`. Solr copies only the files that are new since last time, and keeps the last seven. In our test, a second backup right after the first copied none of the 23 files.
+
+To go back, restore into a **new** collection, check it (§2.9.5), and move the alias (§2.9.3):
+
+```bash
+curl -G http://localhost:8983/solr/admin/collections -d action=RESTORE \
+     -d name=nightly -d collection=shows_restored -d location=/backups/shows
+```
+
+If you restore into a collection that already exists, Solr replaces what is in it.
+
+Four things to know before you need it:
+
+- **Do a hard commit first.** Documents that are only soft-committed can be found by searches, but they aren't in the backup.
+- **Every node must see the same folder,** so use shared storage, or the modules for S3 and Google Cloud Storage. Create the folder yourself.
+- **Solr refuses folders it doesn't know.** Allow yours in `SOLR_OPTS`, with the Java property `solr.security.allow.paths`.
+- **A backup holds one collection and its configset.** Users, permissions and aliases live in ZooKeeper, so save those separately.
+
+> **Production tip: practice the restore.** Do it once a month, into a new collection, and compare the counts. That is also how you learn how long it takes. All the options are in the [reference guide](https://solr.apache.org/guide/solr/latest/deployment-guide/backup-restore.html).
 
 ## Exercises
 
@@ -306,10 +388,13 @@ Metric names changed in Solr 10, so dashboards from Solr 9 need new queries. The
 2. **Choose replica types** for (a) a store with a large import every hour and heavy search traffic, (b) a news site where stories must appear within seconds, and (c) an internal tool with 50 users.
 3. **Trace a failure.** The leader of `shard1` crashes. Who notices, who takes over, and what happens to writes in the meantime?
 4. **Close the gaps.** Someone deleted the `update` rule from `security.json`. Who can write now, and which test would have caught it?
+5. **Plan for the worst.** Someone runs a delete query with a mistake in it at 3 p.m., and the last backup is from midnight. What do you do, step by step, and how do you get the changes made since midnight back?
 
-## 4.15 Chapter summary
+## 4.18 Chapter summary
 
 - Shards split the data, and replicas copy it. Add shards for size and replicas for traffic and safety.
 - ZooKeeper holds the map, not the documents. Give it its own machines.
 - Use all NRT replicas, or TLOG with PULL. Don't mix the two.
 - Solr has no security until you add it. Start with the network, then passwords, then permissions, and test all three.
+- Keep the heap small and leave memory for the index. Refuse requests before a node falls over.
+- Replicas aren't backups. Make backups, and practice the restore.

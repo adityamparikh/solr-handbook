@@ -1,0 +1,36 @@
+# Appendix C: Also worth knowing {.unnumbered}
+
+This book leaves out a lot on purpose. These are the parts you are most likely to need one day, with a place to start reading.
+
+## Finding things
+
+| When you need to… | Look at |
+|---|---|
+| Show places near someone, or sort by distance | [Spatial search](https://solr.apache.org/guide/solr/latest/query-guide/spatial-search.html): a location field, `{!geofilt}` and `geodist()` |
+| Offer "more shows like this" from the words alone | [More Like This](https://solr.apache.org/guide/solr/latest/query-guide/morelikethis.html). For meaning instead of words, use vectors (§3.6) |
+| Search long documents by meaning | [Several vectors for each document](https://solr.apache.org/guide/solr/latest/query-guide/dense-vector-search.html): split the text into parts and index each one. With nested documents, `childrenOf` returns one hit per parent |
+| Match names by how they sound | [Phonetic matching](https://solr.apache.org/guide/solr/latest/indexing-guide/phonetic-matching.html) |
+| Ask for words close together, in a certain order | [Interval queries](https://solr.apache.org/guide/solr/latest/query-guide/intervals-query-parser.html) |
+| Find known names in a text | [The tagger](https://solr.apache.org/guide/solr/latest/query-guide/tagger-handler.html) |
+| Work through whole result sets, or use SQL | [Streaming expressions](https://solr.apache.org/guide/solr/latest/query-guide/streaming-expressions.html) and [SQL](https://solr.apache.org/guide/solr/latest/query-guide/sql-query.html) |
+
+## Getting data in
+
+| When you need to… | Look at |
+|---|---|
+| Index PDF or Word files | [Tika](https://solr.apache.org/guide/solr/latest/indexing-guide/indexing-with-tika.html). It runs as a separate server. Your own code can also extract the text before indexing |
+| Make one update visible within a set time | `commitWithin`, in [update handlers](https://solr.apache.org/guide/solr/latest/indexing-guide/indexing-with-update-handlers.html) |
+| Read a document before it has been committed | [Real-time get](https://solr.apache.org/guide/solr/latest/configuration-guide/realtime-get.html): `getById` in SolrJ |
+| Drop duplicates while indexing | [De-duplication](https://solr.apache.org/guide/solr/latest/indexing-guide/de-duplication.html) |
+| Let a language model add fields to each document | [Document enrichment](https://solr.apache.org/guide/solr/latest/indexing-guide/document-enrichment-with-llms.html), new in the `language-models` module |
+
+## Running it
+
+| When you need to… | Look at |
+|---|---|
+| Know how safe a write is | [Update consistency](https://solr.apache.org/guide/solr/latest/deployment-guide/solrcloud-update-consistency.html). A 200 means the shard's leader has the document. The `rf` value in the response says how many replicas do |
+| Keep a second data center up to date | [CrossDC replication](https://solr.apache.org/guide/solr/latest/deployment-guide/cross-dc-replication.html), which needs Kafka |
+| Change search settings without a reload | [Request parameters API](https://solr.apache.org/guide/solr/latest/configuration-guide/request-parameters-api.html) |
+| Give some nodes special jobs | [Node roles](https://solr.apache.org/guide/solr/latest/deployment-guide/node-roles.html) |
+
+And when nothing here fits, the [Reference Guide](https://solr.apache.org/guide/solr/latest/) has the rest.

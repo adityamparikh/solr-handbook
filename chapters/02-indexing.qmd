@@ -310,6 +310,27 @@ When a search doesn't find what you expect, paste both texts into the **Analysis
 
 > **Production tip: use the same analyzer on both sides, except for synonyms.** Expand synonyms only at query time. Then changing `synonyms.txt` needs a reload, not a reindex. Use `SynonymGraphFilterFactory`, placed after the lower-case filter, so multi-word synonyms work.
 
+### Titles in other languages
+
+`text_en` knows English endings and English stop words. Give it another language and words that belong together stay apart:
+
+| Words | With an English or general type | With their own type |
+|:---|:---|:---|
+| *Haus*, *Häuser* (German: house, houses) | `hau`, `häuser` | `haus`, `haus` |
+| *canción*, *canciones* (Spanish: song, songs) | `canción`, `cancion` | `cancion`, `cancion` |
+| The Japanese title of *Attack on Titan* | five separate characters | the two words in it |
+
+: What the index holds for the same words, with the wrong analyzer and with the right one. {#tbl-02-languages}
+
+The default configset already has a type for more than 30 languages, such as `text_de`, `text_es` and `text_ja`. A field has one analyzer, so **give each language a field of its own**. Dynamic fields keep that short:
+
+```xml
+<dynamicField name="*_de" type="text_de" indexed="true" stored="true"/>
+<dynamicField name="*_es" type="text_es" indexed="true" stored="true"/>
+```
+
+Index the German title into `title_de`, and search the user's language first, with the original as a fallback: `qf=title_de^3 title^2`. If you don't know the language of a text, Solr can [detect it](https://solr.apache.org/guide/solr/latest/indexing-guide/language-detection.html) while indexing. The guide lists [every language](https://solr.apache.org/guide/solr/latest/indexing-guide/language-analysis.html) and its filters.
+
 ## 2.5 `copyField` and `dynamicField`
 
 - **`copyField`** sends a value to extra fields as it is indexed. The schema uses it to give `title` an exact copy, `title_str`, and to collect everything searchable in `text_all`. It copies the original value, before any analysis.
@@ -630,6 +651,29 @@ q={!parent which="doc_type_s:show"}episode_rating_f:[9 TO *]
 > **Production tip: `which` must match every parent, always.** It tells Solr where the parents are. It is not your search. Put a fixed marker there, such as `doc_type_s:show`. Anything narrower pairs episodes with the wrong shows.
 
 The price is that changing one episode rewrites the whole block. See [indexing](https://solr.apache.org/guide/solr/latest/indexing-guide/indexing-nested-documents.html) and [searching](https://solr.apache.org/guide/solr/latest/query-guide/searching-nested-documents.html) nested documents in the reference guide.
+
+### 2.8.5 Deleting documents
+
+You can delete by `id` or by query:
+
+<!-- snippet: ShowRemover.java#delete -->
+```java
+public static void remove(SolrClient client, String collection, List<String> ids)
+    throws Exception {
+  client.deleteById(collection, ids);
+}
+
+/** Everything that matches the query is gone. Run it as a search first. */
+public static void removeCancelled(SolrClient client, String collection) throws Exception {
+  client.deleteByQuery(collection, "status:cancelled");
+}
+```
+
+Like any other write, a delete becomes visible at the next commit. The space comes back later, when segments merge (§1.4).
+
+Prefer ids when you know them. While a delete by query runs, the shard's other updates wait for it, so many of them slow down indexing. There is no undo, so run the query as a search first and look at the count. For shows with nested episodes, use a query that matches the whole block, because deleting by `id` doesn't work for child documents.
+
+If documents should disappear after a while, such as old clicks, let Solr do it. An [update processor](https://solr.apache.org/guide/solr/latest/configuration-guide/update-request-processors.html) called `DocExpirationUpdateProcessorFactory` deletes documents when their time is up.
 
 ## 2.9 Reindexing: when, why, and how
 

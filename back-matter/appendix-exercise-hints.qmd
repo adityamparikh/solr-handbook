@@ -29,6 +29,7 @@ Try the exercise first. Each hint points at the idea behind it, not at a complet
 2. **Replica types.** Ask whether new documents must appear within seconds, and whether indexing would slow the searches down.
 3. **Failure.** ZooKeeper notices first, when the session ends. Searches carry on, and writes to that shard wait.
 4. **Gaps.** A request that matches no rule is allowed. Look for the test that expects a 403.
+5. **The worst.** Stop the writer first, so that nothing makes it worse. Then think about which system still knows what changed after midnight.
 
 ## Chapter 5
 

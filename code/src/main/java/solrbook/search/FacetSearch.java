@@ -3,6 +3,7 @@
 package solrbook.search;
 
 import java.util.Map;
+import org.apache.solr.client.solrj.request.json.DomainMap;
 import org.apache.solr.client.solrj.request.json.JsonQueryRequest;
 import org.apache.solr.client.solrj.request.json.RangeFacetMap;
 import org.apache.solr.client.solrj.request.json.TermsFacetMap;
@@ -36,6 +37,20 @@ public final class FacetSearch {
         .withFacet("genres", genresFacet);
   }
   // end:facets
+
+  // snippet:multi-select
+  /** The ticked platforms filter the shows, but not the platform counts. */
+  public static JsonQueryRequest withPlatformsTicked(String... ticked) {
+    DomainMap ignoreTicks = new DomainMap().withTagsToExclude("platform");
+    TermsFacetMap platforms = new TermsFacetMap("platforms").withDomain(ignoreTicks);
+
+    return new JsonQueryRequest()
+        .setQuery("*:*")
+        .withFilter("{!terms f=platforms tag=platform}" + String.join(",", ticked))
+        .withFacet("platforms", platforms)
+        .withFacet("genres", new TermsFacetMap("genres"));
+  }
+  // end:multi-select
 
   /**
    * §5.5: which genres are most characteristic of a foreground document set, relative to

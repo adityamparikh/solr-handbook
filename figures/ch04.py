@@ -192,3 +192,43 @@ def _(f):
     f.head(20, 212, "The last gate lets unknown requests through", BAD)
     f.note(20, 238, "A request that no rule matches is allowed for anyone who is signed in.", color=INK)
     f.note(20, 270, "A new Solr listens only on its own machine. The other three gates are open until you close them.")
+
+
+@fig("memory-split", 320, "A 64 GB server split into a 12 GB Java heap for caches, sorting, facet counts and indexing, and about 50 GB that the operating system uses to keep index files in memory.")
+def _(f):
+    f.head(20, 28, "One server, 64 GB of memory")
+    f.rect(20, 50, 190, 84, INK, INK, 8)
+    f.text(115, 80, "Java heap", 17, bold=True, color=WHITE, anchor="middle")
+    f.text(115, 106, "12 GB", 16, "mono", color=WHITE, anchor="middle")
+    f.rect(218, 50, 562, 84, TINT[STORE], STORE, 8, 2)
+    f.text(499, 80, "File cache", 17, bold=True, anchor="middle")
+    f.text(499, 106, "about 50 GB, whatever is left", 16, anchor="middle")
+    f.note(20, 160, "You set the size.", color=INK)
+    for i, t in enumerate(["Solr's caches", "sorting", "facet counts", "incoming documents"]):
+        f.note(20, 188 + i * 22, t)
+    f.note(218, 160, "The operating system manages it.", color=INK)
+    f.note(218, 188, "the parts of the index that searches read")
+    f.arrow(499, 214, 499, 140, STORE, 3)
+    f.box(370, 218, 258, 40, "index files on disk, 200 GB", STORE, 16, "sans")
+    f.note(20, 298, "A larger heap makes the right side smaller, and more searches have to wait for the disk.", color=INK)
+
+
+@fig("backup-restore", 330, "The shows collection is backed up every night to shared storage, and only new files are copied. A restore creates a new collection called shows_restored, and the alias then moves to it.")
+def _(f):
+    f.box(20, 20, 200, 38, "alias: shows", INK, 16, bold=True, solid=True)
+    f.card(20, 116, 200, 62, "shows_v1", ["damaged at 3 p.m."], BAD)
+    f.arrow(120, 62, 120, 110, MUTED, 2, dash="6 5")
+    f.arrow(226, 147, 292, 147, STORE, 3)
+    f.note(259, 126, "nightly", 14, "middle")
+    f.rect(298, 84, 204, 160, WHITE, STORE, 10, 2)
+    f.head(314, 108, "Shared storage", STORE)
+    for i, (d, n) in enumerate([("Monday", "all files"), ("Tuesday", "new files"), ("Wednesday", "new files")]):
+        f.box(314, 126 + i * 37, 172, 31, f"{d}: {n}", STORE, 14, "sans", solid=i == 2)
+    f.arrow(508, 215, 574, 160, STORE, 3)
+    f.note(560, 212, "restore", 14)
+    f.card(580, 116, 200, 62, "shows_restored", ["check it first"], STORE)
+    f.path("M224 39L680 39L680 104", INK, 3)
+    f.path("M673 96L680 108L687 96", INK, 3)
+    f.note(450, 24, "then move the alias", 15, "middle", INK)
+    f.note(20, 280, "Restoring into a new collection keeps the damaged one, so you can compare the two", color=INK)
+    f.note(20, 302, "and go back if the restore turns out to be wrong.", color=INK)

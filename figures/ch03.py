@@ -134,6 +134,52 @@ def _(f):
     f.note(20, 340, "One pass down one column, with no text to read. Without doc values Solr must rebuild this column in memory first.", 14, color=INK)
 
 
+@fig("multi-select", 330, "With an ordinary filter the platform facet shows only Netflix, 12. With a tagged filter that the platform facet ignores, it still shows Netflix 12, Max 4, Disney+ 3 and Hulu 3.")
+def _(f):
+    for x, title, why, rows in ((20, "Ordinary filter", "the counts follow the filter", [("Netflix", 12)]), (420, "Tagged filter", "this facet ignores the filter", [("Netflix", 12), ("Max", 4), ("Disney+", 3), ("Hulu", 3)])):
+        f.rect(x, 20, 360, 240, WHITE, LINE, 10, 2)
+        f.head(x + 18, 46, title, size=18)
+        f.note(x + 18, 70, why)
+        for i, (p, n) in enumerate(rows):
+            y = 110 + i * 38
+            f.rect(x + 18, y - 10, 20, 20, INK if i == 0 else WHITE, INK, 4, 2)
+            if i == 0:
+                f.path(f"M{x + 22} {y}L{x + 27} {y + 5}L{x + 35} {y - 5}", WHITE, 2.5)
+            f.text(x + 50, y, p, 16, bold=i == 0)
+            f.rect(x + 130, y - 11, n * 13, 22, DOCV, DOCV, 3)
+            f.text(x + 138 + n * 13, y, str(n), 15, "mono", True)
+        if len(rows) == 1:
+            f.note(x + 18, 160, "Everything else is gone, so there")
+            f.note(x + 18, 182, "is nothing left to tick.")
+    f.note(20, 290, "Both searches return the same 12 Netflix shows.", color=INK)
+    f.note(20, 312, "Only the list of platforms is different.", color=INK)
+
+
+@fig("join-watchlist", 300, "The inner query finds Ana's two rows in the watchlist collection. Their show ids, ST-001 and OZ-001, become a filter on the shows collection.")
+def _(f):
+    f.head(20, 28, "1. Search the watch lists")
+    f.note(20, 50, "user_s is ana")
+    for i, (u, d) in enumerate([("ana", "ST-001"), ("ana", "OZ-001"), ("ben", "BB-001")]):
+        y = 66 + i * 50
+        hot = u == "ana"
+        f.rect(20, y, 220, 40, TINT[STORE] if hot else WHITE, STORE if hot else LINE, 6, 2)
+        f.text(34, y + 20, u, 15, "mono", hot, color=INK if hot else MUTED)
+        f.text(120, y + 20, d, 15, "mono", hot, color=INK if hot else MUTED)
+    f.head(310, 28, "2. Keep the ids")
+    f.arrow(246, 110, 304, 110, INK, 3)
+    for i, d in enumerate(["ST-001", "OZ-001"]):
+        f.box(310, 76 + i * 44, 130, 36, d, INK, 16)
+    f.arrow(446, 110, 514, 110, INK, 3)
+    f.head(520, 28, "3. Filter the shows")
+    f.note(520, 50, "id is one of these")
+    for i, (d, t, hot) in enumerate([("ST-001", "Stranger Things", 1), ("BB-001", "Breaking Bad", 0), ("OZ-001", "Ozark", 1), ("TC-001", "The Crown", 0)]):
+        y = 66 + i * 46
+        f.rect(520, y, 260, 38, TINT[STORE] if hot else WHITE, STORE if hot else LINE, 6, 2)
+        f.text(534, y + 19, d, 15, "mono", bool(hot), color=INK if hot else MUTED)
+        f.text(624, y + 19, t, 15, bold=bool(hot), color=INK if hot else MUTED)
+    f.note(20, 276, "Only ids cross over. Nothing else from the watch list can be shown or sorted by.", color=INK)
+
+
 @fig("lexical-vector-pipelines", 400, "One show description feeds two structures. The analyzer produces terms for the inverted index, and the embedding model produces a vector for the HNSW graph.")
 def _(f):
     f.card(230, 16, 340, 56, "Severance", ["Workers divide their memories..."], STORE, align="middle")
